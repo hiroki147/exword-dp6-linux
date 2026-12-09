@@ -1,0 +1,37 @@
+DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
+
+  The initramfs is a BusyBox rootfs built by Buildroot (big endian sh4aeb + musl,
+  static). /init comes from Buildroot's cpio image step and runs BusyBox init,
+  which reads the overlay /etc/inittab: it mounts /proc and /sys, prints
+  "DP6 Linux (BusyBox init)" and respawns /bin/sh on tty0. /etc/profile sets
+  PS1='dp6# '. linux/build.sh puts linux/rootfs-overlay-dp6 (inittab, profile)
+  into that rootfs, then embeds the resulting cpio in the kernel.
+
+  1. prerequisites (Ubuntu/Mint):
+       sudo apt install build-essential curl cpio unzip rsync bc
+                        flex bison libssl-dev libelf-dev python3
+     Buildroot builds its own sh4aeb cross toolchain. The Ubuntu
+     gcc-sh4-linux-gnu toolchain is little endian only and cannot be used for
+     the big endian BusyBox rootfs.
+  2. toolchain and BusyBox rootfs (first run takes about an hour):
+       bash linux/build.sh toolchain
+     -> $LX/out-br/host/bin/sh4aeb-buildroot-linux-musl-*
+        $LX/out-br/images/rootfs.cpio   (BusyBox + linux/rootfs-overlay-dp6/etc)
+  3. kernel (tinyconfig + configs/dp6.fragment, initramfs = rootfs.cpio):
+       bash linux/build.sh kernel
+     -> $LX/out/vmlinux.bin
+  4. kernel image for the loader:
+       bash linux/build.sh kimg
+     -> $LX/out/dp6kern.bin   (DP6KIMG1; copy it to the root of the SD card)
+     "bash linux/build.sh all" runs steps 2-4 in one go.
+     O (build dir), LX (fetched sources and toolchain) and KCMDLINE can be
+     overridden from the environment. The default command line is
+     "console=tty0 rdinit=/init".
+     Versions, URLs and sha256 of Linux and Buildroot are in
+     third_party/deps.lock.
+
+  5. loader: payload/ is built with devkitSH4 gcc (-m3 -mb) and linked at 0xACE00000 (payload.ld);
+     loader/app is built from exword-template (https://...) with payload_bin.h made from payload.bin.
+
+Layout of the 16 MiB RAM at 0x0C000000: kernel from 0x0C001000, VRAM 0x0CF00000,
+kernel image staging 0x0C800000.., boot payload 0x0CE00000.

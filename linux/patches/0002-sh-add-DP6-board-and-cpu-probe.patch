@@ -1,0 +1,45 @@
+--- a/arch/sh/boards/Kconfig
++++ b/arch/sh/boards/Kconfig
+@@ -382,6 +382,21 @@
+ 	  that is run as an add-in program, and it uses the LCD frame
+ 	  buffer at physical 0x0CA00000 and a built-in initramfs.
+ 
++config SH_DP6
++	bool "CASIO EX-word DP6 (XD-D4800 and relatives)"
++	depends on CPU_SUBTYPE_DP10
++	select FONT_SUPPORT
++	select FONT_8x8
++	select FB
++	select FB_SYSMEM_HELPERS_DEFERRED
++	help
++	  Select this to build a kernel for the CASIO EX-word DATAPLUS 6 series (the
++	  XD-D4800 and relatives). The SoC peripherals (INTC, timers, key scanner) are
++	  those of the DP10 family; the LCD is driven through an external bus port and a
++	  DMA channel. The kernel is started by a loader that runs as an add-in program.
++	  It uses the LCD frame buffer at physical 0x0CF00000 and a built-in initramfs.
++	  The board has 16 MiB of RAM.
++
+ source "arch/sh/boards/mach-r2d/Kconfig"
+ source "arch/sh/boards/mach-highlander/Kconfig"
+ source "arch/sh/boards/mach-sdk7780/Kconfig"
+--- a/arch/sh/boards/Makefile
++++ b/arch/sh/boards/Makefile
+@@ -35,5 +35,6 @@
+ obj-$(CONFIG_SH_SH7763RDP)	+= mach-sh7763rdp/
+ obj-$(CONFIG_SH_LANDISK)	+= mach-landisk/
+ obj-$(CONFIG_SH_DP10)		+= mach-dp10/
++obj-$(CONFIG_SH_DP6)		+= mach-dp6/
+ obj-$(CONFIG_SH_LBOX_RE2)	+= mach-lboxre2/
+ obj-$(CONFIG_SH_RSK)		+= mach-rsk/
+--- a/arch/sh/kernel/cpu/sh4/probe.c
++++ b/arch/sh/kernel/cpu/sh4/probe.c
+@@ -158,6 +158,9 @@
+ 		case 0xE0: /* 0x4E0 */
+ 			boot_cpu_data.type = CPU_SH7734; /* SH7733/SH7734 */
+ 			break;
++		case 0xC0: /* PRR 0x2C00: CASIO EX-word DP6, handled like the DP10 SoC */
++			boot_cpu_data.type = CPU_SH7734;
++			break;
+ 
+ 		}
+ 		break;

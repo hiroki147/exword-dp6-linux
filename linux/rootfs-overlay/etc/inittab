@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# DP10 の initramfs 用の最小 inittab(Buildroot 既定の sysv スクリプトは使わない)
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/echo "DP10 Linux (BusyBox init)"
+tty0::respawn:-/bin/sh
+::shutdown:/bin/umount -a -r

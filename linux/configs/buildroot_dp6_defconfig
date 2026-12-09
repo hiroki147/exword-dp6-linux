@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# ツールチェーンと initramfs 用の rootfs(BusyBox)だけを作る。カーネルは linux/build.sh が別にビルドする。
+BR2_sh=y
+BR2_sh4aeb=y
+BR2_STATIC_LIBS=y
+BR2_TOOLCHAIN_BUILDROOT_MUSL=y
+BR2_KERNEL_HEADERS_6_18=y
+# 既定の CPU を nofpu にする(ユーザーランドはソフト浮動小数点)。-m4a-nofpu を CFLAGS に足すと、gcc が sysroot に接尾辞 m4a-nofpu を付けて musl が見つからない
+BR2_EXTRA_GCC_CONFIG_OPTIONS="--with-cpu=m4a-nofpu"
+BR2_TARGET_OPTIMIZATION="-Os"
+BR2_TARGET_GENERIC_HOSTNAME="dp6"
+BR2_TARGET_GENERIC_ISSUE="DP6 Linux"
+BR2_INIT_BUSYBOX=y
+BR2_SYSTEM_BIN_SH_BUSYBOX=y
+BR2_TARGET_ROOTFS_CPIO=y
+# BR2_TARGET_ROOTFS_TAR is not set

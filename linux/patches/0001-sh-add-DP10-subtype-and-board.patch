@@ -1,0 +1,98 @@
+diff --git a/arch/sh/Kconfig b/arch/sh/Kconfig
+index 1e80b4ab9..b57f3d20d 100644
+--- a/arch/sh/Kconfig
++++ b/arch/sh/Kconfig
+@@ -416,6 +416,16 @@ config CPU_SUBTYPE_SH7734
+ 	help
+ 	  Select SH7734 if you have a SH4A SH7734 CPU.
+ 
++config CPU_SUBTYPE_DP10
++	bool "Support CASIO EX-word DP10 SoC"
++	select CPU_SH4A
++	select CPU_SHX2
++	help
++	  The SoC of the CASIO EX-word DP10 series (the XD-Y6500 and the XD-JTY6030). The core
++	  identifies itself like an SH7734 (SH-4A, big endian), but the
++	  peripherals (INTC, timers, key scanner, LCDC) are SH-Mobile like
++	  with different assignments. Select this only for the DP10 board.
++
+ config CPU_SUBTYPE_SH7757
+ 	bool "Support SH7757 processor"
+ 	select CPU_SH4A
+@@ -528,7 +538,7 @@ config SH_CLK_CPG_LEGACY
+ 	def_bool y if !CPU_SUBTYPE_SH7785 && !ARCH_SHMOBILE && \
+ 		      !CPU_SHX3 && !CPU_SUBTYPE_SH7757 && \
+ 		      !CPU_SUBTYPE_SH7734 && !CPU_SUBTYPE_SH7264 && \
+-		      !CPU_SUBTYPE_SH7269
++		      !CPU_SUBTYPE_SH7269 && !CPU_SUBTYPE_DP10
+ 
+ endmenu
+ 
+diff --git a/arch/sh/Makefile b/arch/sh/Makefile
+index 7b420424b..238c701ab 100644
+--- a/arch/sh/Makefile
++++ b/arch/sh/Makefile
+@@ -36,7 +36,7 @@ cflags-$(CONFIG_CPU_SH2A)		+= $(call cc-option,-m2a,) \
+ 					   $(call cc-option,-m4-nofpu,)
+ cflags-$(CONFIG_CPU_SH3)		:= $(call cc-option,-m3,)
+ cflags-$(CONFIG_CPU_SH4)		:= $(call cc-option,-m4,) \
+-	$(call cc-option,-mno-implicit-fp,-m4-nofpu)
++	$(call cc-option,-mno-implicit-fp,$(call cc-option,-m4-nofpu,))
+ cflags-$(CONFIG_CPU_SH4A)		+= $(call cc-option,-m4a,) \
+ 					   $(call cc-option,-m4a-nofpu,)
+ cflags-$(CONFIG_CPU_SH4AL_DSP)		+= $(call cc-option,-m4al,)
+diff --git a/arch/sh/boards/Kconfig b/arch/sh/boards/Kconfig
+index 1af93be61..1ef0c0f9c 100644
+--- a/arch/sh/boards/Kconfig
++++ b/arch/sh/boards/Kconfig
+@@ -369,6 +369,19 @@ config SH_APSH4AD0A
+ 	help
+ 	  Select AP-SH4AD-0A if configuring for an ALPHAPROJECT AP-SH4AD-0A.
+ 
++config SH_DP10
++	bool "CASIO EX-word DP10 (XD-Y6500, XD-JTY6030)"
++	depends on CPU_SUBTYPE_DP10
++	select FONT_SUPPORT
++	select FONT_8x8
++	select FB
++	select FB_SYSMEM_HELPERS_DEFERRED
++	help
++	  Select this to build a kernel for the CASIO EX-word DP10 series
++	  (the XD-Y6500 and the XD-JTY6030). The kernel is started by a loader
++	  that is run as an add-in program, and it uses the LCD frame
++	  buffer at physical 0x0CA00000 and a built-in initramfs.
++
+ source "arch/sh/boards/mach-r2d/Kconfig"
+ source "arch/sh/boards/mach-highlander/Kconfig"
+ source "arch/sh/boards/mach-sdk7780/Kconfig"
+diff --git a/arch/sh/boards/Makefile b/arch/sh/boards/Makefile
+index fbbc350ca..0280a9ac1 100644
+--- a/arch/sh/boards/Makefile
++++ b/arch/sh/boards/Makefile
+@@ -34,5 +34,6 @@ obj-$(CONFIG_SH_SDK7786)	+= mach-sdk7786/
+ obj-$(CONFIG_SH_X3PROTO)	+= mach-x3proto/
+ obj-$(CONFIG_SH_SH7763RDP)	+= mach-sh7763rdp/
+ obj-$(CONFIG_SH_LANDISK)	+= mach-landisk/
++obj-$(CONFIG_SH_DP10)		+= mach-dp10/
+ obj-$(CONFIG_SH_LBOX_RE2)	+= mach-lboxre2/
+ obj-$(CONFIG_SH_RSK)		+= mach-rsk/
+diff --git a/arch/sh/kernel/cpu/sh4a/Makefile b/arch/sh/kernel/cpu/sh4a/Makefile
+index baf73a8fc..731e0ef79 100644
+--- a/arch/sh/kernel/cpu/sh4a/Makefile
++++ b/arch/sh/kernel/cpu/sh4a/Makefile
+@@ -15,6 +15,7 @@ obj-$(CONFIG_CPU_SUBTYPE_SH7722)	+= setup-sh7722.o serial-sh7722.o
+ obj-$(CONFIG_CPU_SUBTYPE_SH7723)	+= setup-sh7723.o
+ obj-$(CONFIG_CPU_SUBTYPE_SH7724)	+= setup-sh7724.o
+ obj-$(CONFIG_CPU_SUBTYPE_SH7734)	+= setup-sh7734.o
++obj-$(CONFIG_CPU_SUBTYPE_DP10)	+= setup-dp10.o
+ obj-$(CONFIG_CPU_SUBTYPE_SH7366)	+= setup-sh7366.o
+ obj-$(CONFIG_CPU_SUBTYPE_SHX3)		+= setup-shx3.o intc-shx3.o
+ 
+@@ -33,6 +34,7 @@ clock-$(CONFIG_CPU_SUBTYPE_SH7722)	:= clock-sh7722.o
+ clock-$(CONFIG_CPU_SUBTYPE_SH7723)	:= clock-sh7723.o
+ clock-$(CONFIG_CPU_SUBTYPE_SH7724)	:= clock-sh7724.o
+ clock-$(CONFIG_CPU_SUBTYPE_SH7734)	:= clock-sh7734.o
++clock-$(CONFIG_CPU_SUBTYPE_DP10)	:= clock-dp10.o
+ clock-$(CONFIG_CPU_SUBTYPE_SH7366)	:= clock-sh7366.o
+ clock-$(CONFIG_CPU_SUBTYPE_SHX3)	:= clock-shx3.o
+ 

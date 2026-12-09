@@ -1,0 +1,14 @@
+build/
+dist/
+*.o
+*.elf
+*.map
+*.d01
+*.kimg
+*.bin
+__pycache__/
+out*/
+loader/payload/payload_bin.h
+loader/app/src/payload_bin.h
+
+build.log

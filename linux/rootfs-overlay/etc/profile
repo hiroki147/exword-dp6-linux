@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+PS1='dp10# '
+export PS1 PATH=/bin:/sbin:/usr/bin:/usr/sbin
+uname -a
+cat /proc/interrupts
+grep -E 'machine|cpu type|cache' /proc/cpuinfo
+uptime

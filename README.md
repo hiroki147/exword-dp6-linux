@@ -216,10 +216,11 @@ DMA を開始したら待たずに戻る。前の転送がまだ動いていれ�
 rootfs は **FAT 上の `rootfs.ext2` を loop マウントするより、ext4 の p2 に
 直接置く方が速い**。loop は vfat を経由するため、小さな読み込みが多く遅くなる。
 
-起動メッセージ自体を減らしたい場合は、カーネル引数に `quiet` を足す。
+起動メッセージ自体を減らしたい場合は、カーネル引数に `quiet` を足す。`KCMDLINE`
+を指定すると既定値が置き換わるので、CPU 1/2 を維持するなら `dp6_iclk=2` も書く。
 
 ```sh
-KCMDLINE="console=tty0 rdinit=/init quiet" bash linux/build.sh kimg
+KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2 quiet" bash linux/build.sh kimg
 ```
 
 ## CPU クロック
@@ -229,16 +230,19 @@ FRQCRA / FRQCRB / PLLCR を読んで `dmesg` に出す（`dp6cpg:` 行）。ビ�
 `libdataplus/src/cpu/sh4a/cpg.s` と同じで、FRQCRA の 23..20 が CPU の分周、29..24 が
 PLL の逓倍。
 
-`dp6_iclk=<分周>` をカーネル引数に付けると、CPU の分周だけを変えてから起動する。
-バスとペリフェラルの分周は変えないので、SDRAM・SD・I2C のタイミングはそのまま。
+ファームウェアの設定は 1/3 だが、このツリーの既定の `KCMDLINE` は `dp6_iclk=2` を
+付けて CPU を 1/2 で起動する（実機で BogoMIPS 24.18 → 37.88 を確認）。バスと
+ペリフェラルの分周は変えないので、SDRAM・SD・I2C のタイミングはファームウェアの
+まま。発熱・消費電力・安定性は保証しない。FRQCRA は電源を切れば戻るので、起動しなく
+なっても電池を抜けば元に戻る。
+
+元の 1/3 に戻すときは `dp6_iclk=3` を渡す。
 
 ```sh
-KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2" bash linux/build.sh kimg
+KCMDLINE="console=tty0 rdinit=/init dp6_iclk=3" bash linux/build.sh kimg
 ```
 
-ファームウェアの設定は 1/3。1/2 にすると CPU は 1.5 倍になる。発熱・消費電力・
-安定性は保証しない。FRQCRA は電源を切れば戻るので、起動しなくなっても電池を抜けば
-元に戻る。
+`dp6_iclk=<分周>` は CPU の分周だけを変える。バス・ペリフェラルは変えない。
 
 `CONFIG_GENERIC_CALIBRATE_DELAY` を有効にしてあるので、`udelay` / `mdelay` は固定値
 ではなくタイマで実測した値を使う。`/proc/cpuinfo` の BogoMIPS も実測になる。

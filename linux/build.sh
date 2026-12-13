@@ -140,7 +140,9 @@ do_kimg() {
     text=$($nm "$OUT/kbuild/vmlinux" | awk '$3=="_text"{print "0x"$1}')
     entry=$($nm "$OUT/kbuild/vmlinux" | awk '$3=="_stext"{print "0x"$1}')
     text_phys=$(printf '0x%08x' $(( text & 0x1fffffff )))
-    python3 "$TOP/tools/mkkimg.py" "$OUT/vmlinux.bin" "$text_phys" "$entry" "$text_phys" "${KCMDLINE:-console=tty0 rdinit=/init}" "$OUT/$KIMG"
+    # CPU はファームウェアの 1/3 ではなく 1/2 で起動する（実機で 37.88 BogoMIPS を確認）。
+    # 元に戻すときは KCMDLINE="console=tty0 rdinit=/init dp6_iclk=3" を渡す。
+    python3 "$TOP/tools/mkkimg.py" "$OUT/vmlinux.bin" "$text_phys" "$entry" "$text_phys" "${KCMDLINE:-console=tty0 rdinit=/init dp6_iclk=2}" "$OUT/$KIMG"
 }
 
 case $what in

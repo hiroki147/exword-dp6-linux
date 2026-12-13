@@ -1,0 +1,18 @@
+--- a/arch/sh/boards/Kconfig
++++ b/arch/sh/boards/Kconfig
+@@ -373,6 +373,7 @@
+ 	bool "CASIO EX-word DP10 (XD-Y6500, XD-JTY6030)"
+ 	depends on CPU_SUBTYPE_DP10
+ 	select FONT_SUPPORT
++	select GENERIC_CALIBRATE_DELAY
+ 	select FONT_8x8
+ 	select FB
+ 	select FB_SYSMEM_HELPERS_DEFERRED
+@@ -386,6 +387,7 @@
+ 	bool "CASIO EX-word DP6 (XD-D4800 and relatives)"
+ 	depends on CPU_SUBTYPE_DP10
+ 	select FONT_SUPPORT
++	select GENERIC_CALIBRATE_DELAY
+ 	select FONT_8x8
+ 	select FB
+ 	select FB_SYSMEM_HELPERS_DEFERRED

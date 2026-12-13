@@ -222,6 +222,27 @@ rootfs は **FAT 上の `rootfs.ext2` を loop マウントするより、ext4 �
 KCMDLINE="console=tty0 rdinit=/init quiet" bash linux/build.sh kimg
 ```
 
+## CPU クロック
+
+CPU クロックはファームウェアが CPG に設定した値をそのまま使う。カーネルは起動時に
+FRQCRA / FRQCRB / PLLCR を読んで `dmesg` に出す（`dp6cpg:` 行）。ビット配置は SDK の
+`libdataplus/src/cpu/sh4a/cpg.s` と同じで、FRQCRA の 23..20 が CPU の分周、29..24 が
+PLL の逓倍。
+
+`dp6_iclk=<分周>` をカーネル引数に付けると、CPU の分周だけを変えてから起動する。
+バスとペリフェラルの分周は変えないので、SDRAM・SD・I2C のタイミングはそのまま。
+
+```sh
+KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2" bash linux/build.sh kimg
+```
+
+ファームウェアの設定は 1/3。1/2 にすると CPU は 1.5 倍になる。発熱・消費電力・
+安定性は保証しない。FRQCRA は電源を切れば戻るので、起動しなくなっても電池を抜けば
+元に戻る。
+
+`CONFIG_GENERIC_CALIBRATE_DELAY` を有効にしてあるので、`udelay` / `mdelay` は固定値
+ではなくタイマで実測した値を使う。`/proc/cpuinfo` の BogoMIPS も実測になる。
+
 ## GUI（X 無し）
 
 `/usr/bin/dp6gui` はフレームバッファに直接描く小さなウィンドウ環境です。

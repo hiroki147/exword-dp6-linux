@@ -12,6 +12,9 @@ CONFIG_PREEMPT=y
 CONFIG_NO_HZ_IDLE=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_RD_GZIP=y
+# CPU クロックはファームウェアの設定をそのまま使う。cpu_clk の値ではなく
+# 実測で loops_per_jiffy を決め、udelay/mdelay を正しくする。
+CONFIG_GENERIC_CALIBRATE_DELAY=y
 CONFIG_PRINTK=y
 CONFIG_PRINTK_TIME=y
 CONFIG_TTY=y

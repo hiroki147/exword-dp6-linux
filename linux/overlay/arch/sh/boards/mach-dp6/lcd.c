@@ -146,14 +146,13 @@ bool dp6_lcd_refresh_async(unsigned int y0, unsigned int y1)
 }
 
 /**
- * dp6_lcd_refresh() - send the whole frame buffer to the panel and wait
+ * dp6_lcd_refresh_wait() - send rows [y0, y1) and wait for the DMA to finish
  *
- * Used by the early console and panic paths, which have no later chance to redraw. The early
- * console writes through the uncached P2 alias, so no cache maintenance is needed here.
+ * Used by the early console, which has no later chance to redraw, and by panic paths.
  * Context: Any, including oops and panic. Calls are serialised by a raw spinlock, which is
  *          skipped while an oops is in progress.
  */
-void dp6_lcd_refresh(void)
+static void dp6_lcd_refresh_wait(unsigned int y0, unsigned int y1)
 {
 	unsigned long flags;
 	bool bypass = oops_in_progress;
@@ -164,7 +163,7 @@ void dp6_lcd_refresh(void)
 		raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
 
 	/* If an asynchronous transfer is running, let it finish first. */
-	while (dp6_lcd_start_locked(0, DP6_LCD_H) == -EBUSY)
+	while (dp6_lcd_start_locked(y0, y1) == -EBUSY)
 		dp6_lcd_wait_locked();
 	if (dp6_lcd_busy)
 		dp6_lcd_wait_locked();
@@ -173,4 +172,16 @@ void dp6_lcd_refresh(void)
 		local_irq_restore(flags);
 	else
 		raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+}
+
+/* Send the whole frame buffer to the panel and wait. */
+void dp6_lcd_refresh(void)
+{
+	dp6_lcd_refresh_wait(0, DP6_LCD_H);
+}
+
+/* Send rows [y0, y1) to the panel and wait. */
+void dp6_lcd_refresh_rows(unsigned int y0, unsigned int y1)
+{
+	dp6_lcd_refresh_wait(y0, y1);
 }

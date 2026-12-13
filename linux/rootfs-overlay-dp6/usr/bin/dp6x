@@ -19,13 +19,13 @@ export TSLIB_TSDEVICE=/dev/input/event1
 export TSLIB_CALIBFILE=/etc/pointercal
 export TSLIB_CONFFILE=/etc/ts.conf
 
-Xorg :0 vt2 -nolisten tcp -noreset -logfile /tmp/Xorg.log > /tmp/xout.txt 2>&1 &
+Xorg :0 vt2 -s 0 -nolisten tcp -noreset -logfile /tmp/Xorg.log > /tmp/xout.txt 2>&1 &
 i=0
 while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 300 ]; do
-  sleep 1
+  usleep 100000
   i=$((i+1))
 done
 export DISPLAY=:0
 twm > /tmp/twm.txt 2>&1 &
-sleep 3
+usleep 500000
 xterm -geometry 80x22+0+0 -fn fixed > /tmp/xterm.txt 2>&1 &

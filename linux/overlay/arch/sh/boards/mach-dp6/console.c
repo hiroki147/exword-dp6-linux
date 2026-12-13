@@ -5,6 +5,10 @@
  * It writes through the uncached P2 alias, so it works before paging_init() and needs no cache
  * maintenance. It does not scroll: past the last row the cursor wraps to the top and the next
  * row is cleared in advance. CON_BOOT: it is dropped when fbcon registers.
+ *
+ * A write() call sends only the rows it touched to the panel. Sending the whole frame for
+ * every boot message used to dominate boot time, because each transfer waits for the slow
+ * external panel bus.
  */
 #include <linux/console.h>
 #include <linux/font.h>
@@ -20,19 +24,28 @@
 
 static const struct font_desc *font;
 static unsigned int cur_x, cur_y;
+static unsigned int dirty_y0, dirty_y1;
 
 static u16 __iomem *vram(void)
 {
 	return (u16 __iomem *)DP6_VRAM_P2;
 }
 
+/* Remember the scanlines touched by the current write() call. */
+static void mark_rows(unsigned int y0, unsigned int y1)
+{
+	if (y0 < dirty_y0)
+		dirty_y0 = y0;
+	if (y1 > dirty_y1)
+		dirty_y1 = y1;
+}
+
 static void clear_row(unsigned int row)
 {
-	u16 __iomem *p = vram() + row * 8 * DP6_LCD_W;
-	unsigned int i;
+	void __iomem *p = vram() + row * 8 * DP6_LCD_W;
 
-	for (i = 0; i < 8 * DP6_LCD_W; i++)
-		__raw_writew(BG, p + i);
+	memset_io(p, BG, 8 * DP6_VRAM_STRIDE);
+	mark_rows(row * 8, row * 8 + 8);
 }
 
 static void draw_char(unsigned int col, unsigned int row, unsigned char ch)
@@ -47,6 +60,7 @@ static void draw_char(unsigned int col, unsigned int row, unsigned char ch)
 		for (x = 0; x < 8; x++)
 			__raw_writew((bits & (0x80 >> x)) ? FG : BG, p + x);
 	}
+	mark_rows(row * 8, row * 8 + 8);
 }
 
 static void newline(void)
@@ -59,6 +73,9 @@ static void newline(void)
 static void dp6_con_write(struct console *con, const char *s, unsigned int n)
 {
 	unsigned int i;
+
+	dirty_y0 = DP6_LCD_H;
+	dirty_y1 = 0;
 
 	for (i = 0; i < n; i++) {
 		unsigned char ch = s[i];
@@ -73,14 +90,15 @@ static void dp6_con_write(struct console *con, const char *s, unsigned int n)
 			draw_char(cur_x++, cur_y, ch);
 		}
 	}
-	dp6_lcd_refresh();
+	if (dirty_y1 > dirty_y0)
+		dp6_lcd_refresh_rows(dirty_y0, dirty_y1);
 }
 
 static struct console dp6_boot_console = {
-	.name	= "dp6boot",
-	.write	= dp6_con_write,
-	.flags	= CON_PRINTBUFFER | CON_BOOT,
-	.index	= -1,
+	.name		= "dp6boot",
+	.write		= dp6_con_write,
+	.flags		= CON_PRINTBUFFER | CON_BOOT,
+	.index		= -1,
 };
 
 void __init dp6_early_console_init(void)
@@ -90,7 +108,11 @@ void __init dp6_early_console_init(void)
 	font = find_font("VGA8x8");
 	if (!font)
 		return;
+	dirty_y0 = DP6_LCD_H;
+	dirty_y1 = 0;
 	for (row = 0; row < ROWS; row++)
 		clear_row(row);
+	/* One full transfer so the panel starts from a known blank screen. */
+	dp6_lcd_refresh();
 	register_console(&dp6_boot_console);
 }

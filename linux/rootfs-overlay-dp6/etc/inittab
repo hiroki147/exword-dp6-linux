@@ -5,3 +5,4 @@
 ::sysinit:/bin/echo "DP6 Linux (BusyBox init)"
 tty0::respawn:-/bin/sh
 ::shutdown:/bin/umount -a -r
+#::once:/usr/bin/dp6diag

@@ -1,10 +1,13 @@
 # DP6 Linux
 
-CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネルとローダ。
+CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、rootfs、ローダ。
 
 - カーネル: Linux 6.18.65（ビッグエンディアン SH-4A、`mach-dp6`）
-- rootfs: Buildroot が作る BusyBox の initramfs（sh4aeb + musl、静的）
+- カーネル内蔵の小さな initramfs（BusyBox + SD をマウントする init）だけを RAM に置く
+- rootfs: SD カード上の ext4（`rootfs.ext2`、64MB）。RAM には展開しない
 - 起動すると画面にコンソールが出て、BusyBox ash の `dp6#` プロンプトになる
+- Xorg + twm + xterm（`dp6x` で起動）と、X を使わないフレームバッファ GUI `dp6gui` の両方が入る
+- タッチは I2C 接続のパネルを evdev に流し、X では tslib、`dp6gui` では直接読む
 
 > **注意**: 自己責任で使う。本体のファームウェアは書き換えない（ローダは SD の
 > カーネルを読んで実行するだけ）が、起動後はローダに戻れない。電源キーか電池を抜いて
@@ -13,7 +16,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネルと�
 ## 必要なもの
 
 - CASIO EX-word DP6（XD-D4800）。確認したファームウェアの版は未記録
-- SD カード（FAT）
+- SD カード（FAT。`rootfs.ext2` 用に 64MB 以上の空き）
 - [libexword](https://github.com/brijohn/libexword) の `exword` / `dict` コマンド
 
 ## インストール
@@ -27,13 +30,185 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネルと�
 
    （`KBOOT/` をそのまま使う。中身は `dp6ldr.d01` とメタデータ。）
 
-2. `dp6kern.bin` を SD カードの**ルート**に置く。ローダは `\\crd0\dp6kern.bin`
-   を読む。
+2. SD カードの**ルート**に次の 2 つを置く。
+
+   - `dp6kern.bin` … カーネル（小さい initramfs 入り、約 4.7MB）
+   - `rootfs.ext2` … SD rootfs イメージ（Buildroot が生成する 64MB の ext4）
+
+   ローダは `\\crd0\dp6kern.bin` を読む。`rootfs.ext2` は Linux 側の
+   initramfs が loop マウントする。
 
 3. 本体のメニューから「DP6 Linux Loader」を起動する。
    - ヘッダとチェックサムを確認して、見つけた内容を画面に出す。
    - ENTER でカーネルを起動する。**戻れない。**
+   - initramfs が SD を待ち、rootfs をマウントして `switch_root` する。
    - ブートログのあと `DP6 Linux (BusyBox init)` と出て `dp6#` になる。
+
+   SD が見つからないときは initramfs のレスキューシェルに落ちる。
+   `cat /proc/partitions` と `dmesg | tail -n 40` で SDHI の状態を確認できる。
+
+## rootfs.ext2
+
+`rootfs.ext2` は Buildroot が作る 64MB の ext4 イメージで、次のものが入る。
+
+- BusyBox、musl libc
+- Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
+- `/usr/bin/dp6gui`（X 無し GUI）と、`/usr/bin/dp6x`（X 起動スクリプト）
+- `/etc/X11/xorg.conf`、`/etc/ts.conf`、`/etc/inittab`
+
+**置き方は2通り。** initramfs は次の順に探す。
+
+1. `mmcblk0p2` / `mmcblk1p2` を ext4 でマウント（SD を `p1=FAT / p2=ext4` に区切る）
+2. FAT パーティションのルートにある `rootfs.ext2` を loop マウント
+3. 同じ場所の `rootfs.sqfs` を squashfs で loop マウント
+
+p2 に直接書く方が単純で速い。FAT のルートにイメージを置く方法は、カードの
+レイアウトを変えずに `dp6kern.bin` と同じ場所へ置ける。
+
+```sh
+# p2 に直接書く（デバイス名は環境に合わせる）
+sudo dd if=build/linux/out/rootfs.ext2 of=/dev/sdX2 bs=4M
+
+# FAT のルートにファイルとして置く
+cp build/linux/out/rootfs.ext2 /media/$USER/SDCARD/
+```
+
+中身を PC から編集するときは loop マウントする。
+
+```sh
+sudo mount -o loop,rw build/linux/out/rootfs.ext2 /mnt
+# ... /mnt を編集 ...
+sudo umount /mnt
+```
+
+rootfs は起動中も書き込み可能（`/etc/pointercal` など）。`/tmp` と `/dev` は
+initramfs / devtmpfs 側で用意される。
+
+## X（Xorg）
+
+`dp6x` を実行すると Xorg が `:0`（vt2）で上がり、twm と xterm が起動する。
+inittab は BusyBox のシェルだけを起動するので、X は自動では始まらない。
+
+```sh
+dp6x
+```
+
+- 画面: fbdev ドライバ（`/dev/fb0`）。パネルは `mach-dp6` のフレームバッファ
+- ポインタ: tslib ドライバ。`/dev/input/event1` と `/etc/pointercal` を使う
+- キーボード: evdev ドライバ（`/dev/input/event0`）
+- ウィンドウマネージャ: twm。`~/.twmrc` が無ければ `system.twmrc` から作る
+- ターミナル: xterm。フォントは `fixed`
+
+`/etc/X11/xorg.conf` は次を前提にしている。
+
+- `AutoAddDevices` / `AutoEnableDevices` を無効化（udev に頼らない）
+- fbdev の `shadow` モジュールは読み込むが、X の描画はフレームバッファへ直接行う
+- tslib の端末は `event1`、evdev のキーボードは `event0` 固定
+
+起動に失敗したときは次のログを見る。
+
+```sh
+cat /tmp/Xorg.log
+cat /tmp/xout.txt
+cat /tmp/twm.txt
+cat /tmp/xterm.txt
+```
+
+`dp6diag` は同じ X 起動を診断用に行い、`/tmp/diag.txt` と各ログを SD の
+FAT パーティションへコピーする。
+
+X の小さな描画が重い原因は、画面更新が毎回フレームバッファ全体の DMA に
+なっていたこと。現在は変更行だけを送る（下の「画面更新と CPU 負荷」）。
+全画面を描き直す操作は従来どおり全体転送になる。
+
+## タッチ
+
+タッチパネルは SH7724 の IIC0 に繋がった I2C のコントローラー（TSC2003 系、
+スレーブアドレス `0x48`）として扱う。`mach-dp6` の
+`linux/overlay/arch/sh/boards/mach-dp6/dp6_touch.c` が次を行う。
+
+- ペン検出: `PORTR`（`0xa405013c`）bit5 を5回読み、すべて 0 なら接触
+- 座標: `0xc4`（X）/ `0xd4`（Y）を送り、2バイト受信 `(hi<<8|lo)>>4` を読む
+- 出力: evdev の `ABS_X` / `ABS_Y` / `BTN_TOUCH`
+- アイドル時はペン線だけを見て、接触中だけ I2C を読む
+
+生の値は 12bit で、校正はユーザー空間で行う。
+
+```sh
+# 4点をタッチして /etc/pointercal を作る（tslib の linear プラグインが読む）
+dp6cal
+
+# X での確認
+cat /etc/pointercal
+```
+
+`dp6cal` と `dp6touch` はコンパイル済みの SH バイナリで、このリポジトリには
+含めていない（`linux/build.sh` でも作らない）。手元の rootfs には入れてある。
+
+ドライバの状態は sysfs で確認できる。
+
+```sh
+cat /sys/devices/platform/dp6-touch/raw     # x/y down ok/fail iic_err
+cat /sys/devices/platform/dp6-touch/regs    # PJCR/PRCR/PORTR/IIC レジスタ
+cat /sys/devices/platform/dp6-touch/i2c_test # 押さずに I2C を1往復
+```
+
+CPU 負荷と追従性はモジュールパラメータで調整できる。
+
+| パラメータ | 既定 | 意味 |
+|---|---:|---|
+| `samples` | 3 | 1軸あたりの I2C 読み取り回数（3〜5） |
+| `poll_ms` | 16 | 接触中のポーリング間隔 |
+| `idle_ms` | 30 | アイドル時のペン検出間隔 |
+
+精度を純正ファームウェア寄りに戻すときは `samples=5`, `poll_ms=12`,
+`idle_ms=20` にする。
+
+```sh
+echo 5  > /sys/module/dp6_touch/parameters/samples
+echo 12 > /sys/module/dp6_touch/parameters/poll_ms
+echo 20 > /sys/module/dp6_touch/parameters/idle_ms
+```
+
+`raw` がタッチしても変わらない場合は、`regs` で `PORTR` の bit5、`PJCR` の
+I2C ピン設定、`MSTPCR2` の I2C0 停止ビットを見る。
+
+## 画面更新と CPU 負荷
+
+パネルは自分の RAM を持ち、更新のたびにフレームバッファを DMA で送る。以前は X の
+小さな描画でも 528×320×2 = 337,920 バイト全体を転送し、その完了を割り込みを止めた
+ビジーループで待っていた。現在は**変更された行だけ**をパネルのウィンドウに転送する。
+
+| 更新範囲 | 転送量 | 全体比 |
+|---|---:|---:|
+| 8 ピクセル行（1 文字行） | 8,448 B | 2.5% |
+| 16 ピクセル行 | 16,896 B | 5% |
+| 全画面 | 337,920 B | 100% |
+
+キャッシュの書き戻しも同じ範囲だけになる。全画面を描き直すアプリ（ウィンドウの
+全面移動など）は従来どおり全体転送になる。X の設定は変えていない。
+
+カーネルは `CONFIG_PREEMPT=y` と `CONFIG_NO_HZ_IDLE=y` にしてあり、X とタッチが
+同時に動いても切り替わりやすく、アイドル中のタイマ割り込みも止まる。
+
+## GUI（X 無し）
+
+`/usr/bin/dp6gui` はフレームバッファに直接描く小さなウィンドウ環境です。
+
+```sh
+dp6gui
+```
+
+- タッチでウィンドウをドラッグ、ボタンをタップ、×で閉じる
+- TAB/F6 でフォーカス、矢印で移動、ENTER でタップ、ESC/電源キーで終了
+- ソースとホスト側の描画テストは [apps/gui/](apps/gui/)
+
+## メモリ使用量
+
+以前の構成は rootfs（約 27MB）を initramfs としてカーネルに埋め込んでいたため、
+16MB RAM では展開できず、ローダの 6MB ステージ領域にも収まらなかった。
+現在はカーネルに BusyBox と init だけを入れ、rootfs は SD に置く。
+`dp6kern.bin` は約 4.7MB になり、ローダの制限内に収まる。
 
 ## 動かないとき
 
@@ -42,16 +217,36 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネルと�
 - `not a DP6KIMG1 image` … `dp6kern.bin` が違う（古い、または壊れている）
 - `size mismatch` … ファイルが途中で切れている。コピーし直す
 - `Put dp6kern.bin in the SD card root.` … 置き場所が違う
+- `*** DP6 initramfs: SD rootfs not found ***` … カーネルは起動したが SD が見えない。
+  - `cat /proc/partitions` に `mmcblk0` があるか
+  - `dmesg | grep -iE "sdhi|mmc"` に `SDHI ready ... CD=1` が出ているか
+    （DP6 では INFO1 のカード検出ビットが効かないため、既定で
+    `force_cd=1` 相当。検出ビットに戻すときは `dp6_sdhi.force_cd=0`）
+  - `rootfs.ext2` が FAT のルートにあるか（p2 運用なら p2 が ext4 か）
+  - データバスは既定で 1-bit（ファームウェアと同じ）。4-bit を試すときは
+    `dp6_sdhi.bus_width4=1`
+- `dp6x` で X が上がらない … `/tmp/Xorg.log` と `/tmp/xout.txt` を見る。
+  `event0` / `event1` の番号、`/dev/fb0`、`/etc/pointercal` を確認する。
+- タッチがずれる … `dp6cal` で `/etc/pointercal` を作り直す。
 
 ## ビルド
 
 PC（Ubuntu/Mint）で行う。詳しくは [BUILDING.txt](BUILDING.txt)。
 
 ```sh
-# カーネルと BusyBox の initramfs（初回は1時間前後）
+# ツールチェーン + rootfs.ext2 + カーネル（初回は1時間前後）
 bash linux/build.sh all
-# -> build/linux/out/dp6kern.bin
+# -> build/linux/out/dp6kern.bin  (約 4.7MB)
+# -> build/linux/out/rootfs.ext2   (64MB、SD に置く)
 ```
+
+`all` は Buildroot で sh4aeb + musl のツールチェーンと rootfs を作り、
+`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui` を rootfs に入れる。
+その後、カーネルに BusyBox と init だけの initramfs を埋め込む。
+
+`dp6kern.bin` を SD の FAT ルートに、`rootfs.ext2` を同じ FAT ルート
+（または ext4 の p2）に置く。`bash linux/build.sh kernel` / `kimg` だけを
+やり直すと、`rootfs.ext2` は既存のものを使い回す。
 
 ローダは devkitSH4 と libdataplus が要る。
 

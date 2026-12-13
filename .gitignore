@@ -8,7 +8,19 @@ dist/
 *.bin
 __pycache__/
 out*/
+# scratch space for extracted third-party tools and experiments (not distributed)
+work/
 loader/payload/payload_bin.h
 loader/app/src/payload_bin.h
 
 build.log
+apps/gui/dp6gui
+apps/gui/dp6gui-host
+
+# third-party source snapshots and stale working copies (kept in work/)
+*.zip
+/dp6_touch.c
+
+# compiled SH tools that are not built by linux/build.sh; source is not in the repo
+linux/rootfs-overlay-dp6/usr/bin/dp6cal
+linux/rootfs-overlay-dp6/usr/bin/dp6touch

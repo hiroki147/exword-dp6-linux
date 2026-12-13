@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # DP6 用 Linux のビルド(WSL)。取得物・ソース・生成物は $LX に置き、リポジトリには入れない。
-# 最上位の Makefile、または直接 `bash linux/build.sh ...` から呼ぶ(make と同じ変数 O、LX を使う)。
+# 直接 `bash linux/build.sh ...` から呼ぶ(make と同じ変数 O、LX を使う)。
 # usage: BOARD=dp6|dp10 JOBS=N bash linux/build.sh [toolchain|kernel|kimg|all]   (BOARD の既定は dp6。all が既定)
 #   toolchain: Buildroot で sh4aeb + musl のツールチェーンと BusyBox の rootfs(cpio)を作る(初回は 1 時間前後)
 #   kernel   : Linux を展開し、overlay と patches を当て、tinyconfig + configs/<BOARD>.fragment でビルドして vmlinux.bin を作る
@@ -46,9 +46,61 @@ do_toolchain() {
     mkdir -p "$BR_OUT"
     make -C "$LX/buildroot-$BRVER" O="$BR_OUT" "$DEFCONFIG"
     # rootfs のオーバーレイ(inittab など)は作業コピーの絶対パスが要るので、ここで足す
+    # (再実行しても重複しないよう、この 2 行は毎回消してから書く)
+    sed -i '/^BR2_ROOTFS_OVERLAY=/d; /^BR2_ROOTFS_POST_BUILD_SCRIPT=/d' "$BR_OUT/.config"
     echo "BR2_ROOTFS_OVERLAY=\"$OVERLAY\"" >> "$BR_OUT/.config"
+    if [ "$BOARD" = dp6 ]; then
+        echo "BR2_ROOTFS_POST_BUILD_SCRIPT=\"$HERE/rootfs-dp6-post-build.sh\"" >> "$BR_OUT/.config"
+    else
+        echo "BR2_ROOTFS_POST_BUILD_SCRIPT=\"\"" >> "$BR_OUT/.config"
+    fi
     make -C "$BR_OUT" olddefconfig
     make -C "$BR_OUT" -j"$JOBS"
+    mkdir -p "$OUT"
+    cp "$BR_OUT/images/rootfs.ext2" "$OUT/rootfs.ext2"
+}
+
+# カーネルに埋め込む小さな initramfs を作る。rootfs 本体は SD に置くので、
+# ここには BusyBox と「SD をマウントして switch_root する」init だけを入れる。
+make_initramfs() {
+    local ir="$OUT/initramfs-root" list="$OUT/initramfs.list" gen="$OUT/gen_init_cpio"
+    local busybox="$BR_OUT/target/bin/busybox" libc="$BR_OUT/target/lib/libc.so"
+    local interp interp_name
+    [ -x "$busybox" ] || { echo "BusyBox が無い: $busybox (toolchain を先に実行)" >&2; exit 1; }
+    [ -f "$libc" ] || { echo "musl libc が無い: $libc" >&2; exit 1; }
+
+    rm -rf "$ir"
+    mkdir -p "$ir"/bin "$ir"/sbin "$ir"/lib "$ir"/dev "$ir"/proc \
+             "$ir"/sys "$ir"/mnt "$ir"/newroot "$ir"/tmp "$ir"/usr/bin "$ir"/usr/sbin
+    install -m 0755 "$HERE/initramfs-dp6/init" "$ir/init"
+    install -m 0755 "$busybox" "$ir/bin/busybox"
+    install -m 0755 "$libc" "$ir/lib/libc.so"
+    interp=$(readelf -l "$busybox" 2>/dev/null | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')
+    interp_name=${interp##*/}
+    [ -n "$interp_name" ] || interp_name=ld-musl-sheb-nofpu.so.1
+
+    gcc -O2 -o "$gen" "$KSRC/usr/gen_init_cpio.c"
+    {
+        echo "dir /bin 0755 0 0"
+        echo "dir /sbin 0755 0 0"
+        echo "dir /lib 0755 0 0"
+        echo "dir /dev 0755 0 0"
+        echo "dir /proc 0755 0 0"
+        echo "dir /sys 0755 0 0"
+        echo "dir /mnt 0755 0 0"
+        echo "dir /newroot 0755 0 0"
+        echo "dir /tmp 0755 0 0"
+        echo "dir /usr 0755 0 0"
+        echo "dir /usr/bin 0755 0 0"
+        echo "dir /usr/sbin 0755 0 0"
+        echo "nod /dev/console 0600 0 0 c 5 1"
+        echo "file /init $ir/init 0755 0 0"
+        echo "file /bin/busybox $ir/bin/busybox 0755 0 0"
+        echo "file /lib/libc.so $ir/lib/libc.so 0755 0 0"
+        echo "slink /lib/$interp_name libc.so 0777 0 0"
+    } > "$list"
+    "$gen" "$list" > "$OUT/initramfs.cpio"
+    ls -l "$OUT/initramfs.cpio"
 }
 
 prep_kernel() {
@@ -70,10 +122,11 @@ do_kernel() {
     cp -a "$HERE/overlay/." "$KSRC/"
     export ARCH=sh CROSS_COMPILE="$BR_OUT/host/bin/sh4aeb-buildroot-linux-musl-"
     mkdir -p "$OUT"
-    cp "$BR_OUT/images/rootfs.cpio" "$OUT/rootfs.cpio"
+    [ -f "$OUT/rootfs.ext2" ] || cp "$BR_OUT/images/rootfs.ext2" "$OUT/rootfs.ext2"
+    make_initramfs
     make O="$OUT/kbuild" tinyconfig
     "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$OUT/kbuild" "$OUT/kbuild/.config" "$HERE/configs/$FRAGMENT" > /dev/null
-    echo "CONFIG_INITRAMFS_SOURCE=\"$OUT/rootfs.cpio\"" >> "$OUT/kbuild/.config"
+    echo "CONFIG_INITRAMFS_SOURCE=\"$OUT/initramfs.cpio\"" >> "$OUT/kbuild/.config"
     make O="$OUT/kbuild" olddefconfig
     make O="$OUT/kbuild" -j"$JOBS" vmlinux
     "${CROSS_COMPILE}objcopy" -O binary -R .note -R .comment -S "$OUT/kbuild/vmlinux" "$OUT/vmlinux.bin"

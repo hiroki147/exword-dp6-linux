@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Buildroot post-build: compile the framebuffer GUI with the target toolchain
+# and install it into the rootfs. Buildroot provides HOST_DIR and TARGET_DIR.
+set -euo pipefail
+
+TOP=$(cd "$(dirname "$0")/.." && pwd)
+
+make -C "$TOP/apps/gui" CROSS="${HOST_DIR}/bin/sh4aeb-buildroot-linux-musl-"
+install -D -m 0755 "$TOP/apps/gui/dp6gui" "${TARGET_DIR}/usr/bin/dp6gui"
+rm -f "$1/etc/init.d/S10udev"

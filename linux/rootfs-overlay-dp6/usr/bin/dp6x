@@ -1,0 +1,31 @@
+#!/bin/sh
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+echo "1 1 1 1" > /proc/sys/kernel/printk
+echo -e '\033[?25l' > /dev/tty1
+
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null
+
+mkdir -p /tmp/fakegfx/fb0/device
+ln -sf ../../../bus/platform /tmp/fakegfx/fb0/device/subsystem
+mount -o bind /tmp/fakegfx /sys/class/graphics
+
+export HOME=/root
+if [ ! -f $HOME/.twmrc ]; then
+  { echo RandomPlacement; [ -f /usr/share/X11/twm/system.twmrc ] && cat /usr/share/X11/twm/system.twmrc; } > $HOME/.twmrc
+fi
+
+export TSLIB_TSDEVICE=/dev/input/event1
+export TSLIB_CALIBFILE=/etc/pointercal
+export TSLIB_CONFFILE=/etc/ts.conf
+
+Xorg :0 vt2 -nolisten tcp -noreset -logfile /tmp/Xorg.log > /tmp/xout.txt 2>&1 &
+i=0
+while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 300 ]; do
+  sleep 1
+  i=$((i+1))
+done
+export DISPLAY=:0
+twm > /tmp/twm.txt 2>&1 &
+sleep 3
+xterm -geometry 80x22+0+0 -fn fixed > /tmp/xterm.txt 2>&1 &

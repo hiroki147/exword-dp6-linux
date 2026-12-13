@@ -1,0 +1,101 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# DP6 initramfs.  The kernel image only carries BusyBox and this script; the
+# real root filesystem lives on the SD card, so it does not take up RAM.
+#
+# Two layouts are supported:
+#   - /dev/mmcblk0p2 : a dedicated ext4 rootfs partition
+#   - /dev/mmcblk0p1 (or the whole card) : FAT, with rootfs.ext2 or
+#     rootfs.sqfs in its root, mounted through the loop device
+#
+# If neither works, drop to a shell so the SDHI probe can be inspected.
+
+/bin/busybox --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+rescue()
+{
+	echo
+	echo "*** DP6 initramfs: SD rootfs not found ***"
+	echo "--- /proc/partitions ---"
+	cat /proc/partitions 2>/dev/null
+	echo "--- dmesg: mmc/sdhi ---"
+	dmesg 2>/dev/null | grep -iE "mmc|sdhi"
+	echo "--- dmesg (tail) ---"
+	dmesg 2>/dev/null | tail -n 60
+	echo "Dropping to a shell.  Example:"
+	echo "  mount -t vfat /dev/mmcblk0p1 /mnt"
+	echo "  mount -t ext4 -o loop,rw /mnt/rootfs.ext2 /newroot"
+	exec /bin/sh
+}
+
+switch_to_root()
+{
+	if [ ! -x /newroot/sbin/init ]; then
+		echo "DP6: /newroot/sbin/init is missing"
+		return 1
+	fi
+	mkdir -p /newroot/dev
+	if [ ! -c /newroot/dev/console ]; then
+		mknod /newroot/dev/console c 5 1 2>/dev/null
+	fi
+	mount -t devtmpfs devtmpfs /newroot/dev 2>/dev/null
+	echo "DP6: switching root to the SD card"
+	exec switch_root /newroot /sbin/init
+	echo "DP6: switch_root failed"
+	return 1
+}
+
+mkdir -p /newroot /mnt
+
+echo "DP6: waiting for the SD card..."
+i=0
+while [ $i -lt 60 ]; do
+	[ -b /dev/mmcblk0p1 ] && break
+	[ -b /dev/mmcblk0p2 ] && break
+	[ -b /dev/mmcblk1p1 ] && break
+	[ -b /dev/mmcblk1p2 ] && break
+	i=$((i + 1))
+	sleep 1
+done
+# let the other partitions (p2) show up after p1
+sleep 1
+
+# 1) A dedicated rootfs partition.  This is the fastest and safest layout.
+for dev in /dev/mmcblk0p2 /dev/mmcblk1p2; do
+	[ -b "$dev" ] || continue
+	if mount -t ext4 -o rw "$dev" /newroot 2>/dev/null; then
+		echo "DP6: rootfs partition $dev"
+		switch_to_root && break
+		umount /newroot
+	fi
+done
+
+# 2) A rootfs image file on the FAT partition.  This keeps the card layout
+#    unchanged (the loader can still read dp6kern.bin from the FAT root).
+if [ ! -x /newroot/sbin/init ]; then
+	for dev in /dev/mmcblk0p1 /dev/mmcblk1p1 /dev/mmcblk0 /dev/mmcblk1; do
+		[ -b "$dev" ] || continue
+		mount -t vfat -o rw "$dev" /mnt 2>/dev/null || continue
+		for img in /mnt/rootfs.ext2 /mnt/rootfs.sqfs; do
+			[ -f "$img" ] || continue
+			case "$img" in
+			*.sqfs) fstype=squashfs; opts=loop ;;
+			*)      fstype=ext4;     opts=loop,rw ;;
+			esac
+			if mount -t "$fstype" -o "$opts" "$img" /newroot 2>/dev/null; then
+				echo "DP6: rootfs image $img on $dev"
+				switch_to_root && break 2
+				umount /newroot
+			fi
+		done
+		umount /mnt
+	done
+fi
+
+rescue

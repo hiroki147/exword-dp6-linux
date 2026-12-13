@@ -7,11 +7,18 @@
 | 同梱物 | 含まれるもの | ライセンス | 対応ソース |
 |---|---|---|---|
 | `dp6kern.bin` | Linux カーネル 6.18.65 + `linux/overlay` + `linux/patches` | GPL-2.0-only（Linux-syscall-note つき） | 本リポジトリ + <https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz> |
-| `dp6kern.bin` | BusyBox 1.36.x（initramfs） | GPL-2.0-only | Buildroot が取得（<https://busybox.net>） |
+| `dp6kern.bin` | BusyBox 1.38.0（initramfs） | GPL-2.0-only | Buildroot が取得（<https://busybox.net>） |
 | `dp6kern.bin` | musl（静的リンク） | MIT | <https://musl.libc.org> |
+| `rootfs.ext2` | BusyBox 1.38.0、musl | GPL-2.0-only / MIT | Buildroot が取得（<https://busybox.net>、<https://musl.libc.org>） |
+| `rootfs.ext2` | Xorg、twm、xterm、tslib、eudev、util-linux | MIT / X11 / GPL-2.0-only / LGPL-2.1-or-later など | Buildroot が取得（各上流） |
+| `rootfs.ext2` | `dp6gui`（`apps/gui`）と `linux/rootfs-overlay-dp6` | GPL-2.0-only | 本リポジトリ |
 | ローダ `*.d01` | 本リポジトリの `loader/` | GPL-2.0-only | 本リポジトリ |
 | ローダ `*.d01` | libc サブセット（Gnuboy EX 由来） | GPL-2.0-only | <https://github.com/brijohn/gnuboy-ex> |
 | ローダ `*.d01` | `libdataplus`（静的リンク） | **上流に明示的なライセンス表記なし** | <https://github.com/brijohn/libdataplus> |
+
+`linux/rootfs-overlay-dp6/usr/bin/dp6cal` と `dp6touch` は手元でビルドした SH バイナリで、
+このリポジトリには含めない。これらを配布物に含める場合は、GPL に従って対応ソースも
+一緒に用意すること。
 
 ## ビルドにだけ使うもの（配布物には含めない）
 

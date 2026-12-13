@@ -58,20 +58,31 @@ static void panel_set_range(u8 cmd, u16 first, u16 last)
 }
 
 /**
- * dp6_lcd_refresh() - send the frame buffer to the panel
+ * dp6_lcd_refresh_area() - send rows [y0, y1) of the frame buffer to the panel
  *
- * Programs the panel window and copies the frame buffer into the panel by DMA. The caller has
- * to write back the data cache for the frame buffer first, because the DMA reads RAM.
+ * Programs the panel window for the given rows and copies them with one DMA transfer.
+ * Restricting the window keeps small updates (a cursor, a line of text, a menu) from
+ * pushing the whole 337,920 byte frame through the slow external bus. The caller has to
+ * write back the data cache for the affected rows first, because the DMA reads RAM.
  *
  * Context: Any, including oops and panic. Calls are serialised by a raw spinlock, which is
  *          skipped while an oops is in progress.
  */
-void dp6_lcd_refresh(void)
+void dp6_lcd_refresh_area(unsigned int y0, unsigned int y1)
 {
 	unsigned long flags;
 	bool bypass = oops_in_progress;
 	unsigned int n;
 	u16 dmaor;
+	unsigned int bytes;
+
+	if (y0 >= DP6_LCD_H)
+		return;
+	if (y1 > DP6_LCD_H)
+		y1 = DP6_LCD_H;
+	if (y1 <= y0)
+		return;
+	bytes = (y1 - y0) * DP6_VRAM_STRIDE;
 
 	if (bypass)
 		local_irq_save(flags);
@@ -79,12 +90,12 @@ void dp6_lcd_refresh(void)
 		raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
 
 	panel_set_range(PANEL_CMD_COLUMN_ADDR, 0, DP6_LCD_W - 1);
-	panel_set_range(PANEL_CMD_PAGE_ADDR, DP6_PANEL_PAGE_FIRST,
-			DP6_PANEL_PAGE_FIRST + DP6_LCD_H - 1);
+	panel_set_range(PANEL_CMD_PAGE_ADDR, DP6_PANEL_PAGE_FIRST + y0,
+			DP6_PANEL_PAGE_FIRST + y1 - 1);
 	panel_cmd(PANEL_CMD_MEMORY_WRITE);
 
-	__raw_writel((DP6_LCD_W * DP6_LCD_H) >> 4, DP6_DMA_TCR);
-	__raw_writel(DP6_VRAM_PHYS, DP6_DMA_SAR);
+	__raw_writel(bytes >> 4, DP6_DMA_TCR);
+	__raw_writel(DP6_VRAM_PHYS + y0 * DP6_VRAM_STRIDE, DP6_DMA_SAR);
 	__raw_writel(DP6_PANEL_PHYS, DP6_DMA_DAR);
 	dmaor = __raw_readw(DP6_DMA_DMAOR);
 	__raw_writew(dmaor & ~1u, DP6_DMA_DMAOR);		/* DME off while programming */
@@ -98,4 +109,9 @@ void dp6_lcd_refresh(void)
 		local_irq_restore(flags);
 	else
 		raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+}
+
+void dp6_lcd_refresh(void)
+{
+	dp6_lcd_refresh_area(0, DP6_LCD_H);
 }

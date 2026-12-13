@@ -12,6 +12,7 @@
 #include <linux/fb.h>
 #include <linux/init.h>
 #include <linux/module.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 #include <asm/cacheflush.h>
 #include "dp6.h"
@@ -21,14 +22,60 @@
 struct dp6fb_par {
 	struct delayed_work work;
 	u32 palette[16];
+	spinlock_t lock;	/* protects the dirty row range below */
+	unsigned int dirty_y0, dirty_y1;
+	bool dirty;
 };
 
 static struct fb_info *dp6fb_info;
 
+/* Remember that rows [y0, y1) changed. Coalesced until the refresh runs. */
+static void dp6fb_mark(struct fb_info *info, unsigned int y0, unsigned int y1)
+{
+	struct dp6fb_par *par = info->par;
+	unsigned long flags;
+
+	if (y0 >= DP6_LCD_H)
+		return;
+	if (y1 > DP6_LCD_H)
+		y1 = DP6_LCD_H;
+	if (y1 <= y0)
+		return;
+
+	spin_lock_irqsave(&par->lock, flags);
+	if (par->dirty) {
+		if (y0 < par->dirty_y0)
+			par->dirty_y0 = y0;
+		if (y1 > par->dirty_y1)
+			par->dirty_y1 = y1;
+	} else {
+		par->dirty_y0 = y0;
+		par->dirty_y1 = y1;
+		par->dirty = true;
+	}
+	spin_unlock_irqrestore(&par->lock, flags);
+}
+
+/* Flush the cache for the dirty rows and push exactly those rows to the panel. */
 static void dp6fb_refresh(struct fb_info *info)
 {
-	__flush_wback_region(info->screen_buffer, DP6_VRAM_BYTES);
-	dp6_lcd_refresh();
+	struct dp6fb_par *par = info->par;
+	unsigned int y0, y1;
+	unsigned long flags;
+
+	spin_lock_irqsave(&par->lock, flags);
+	if (!par->dirty) {
+		spin_unlock_irqrestore(&par->lock, flags);
+		return;
+	}
+	y0 = par->dirty_y0;
+	y1 = par->dirty_y1;
+	par->dirty = false;
+	spin_unlock_irqrestore(&par->lock, flags);
+
+	__flush_wback_region(info->screen_buffer + y0 * DP6_VRAM_STRIDE,
+			     (y1 - y0) * DP6_VRAM_STRIDE);
+	dp6_lcd_refresh_area(y0, y1);
 }
 
 static void dp6fb_work(struct work_struct *work)
@@ -46,11 +93,19 @@ static void dp6fb_queue(struct fb_info *info)
 
 static void dp6fb_damage_range(struct fb_info *info, off_t off, size_t len)
 {
+	unsigned int y0, y1;
+
+	if (!len)
+		return;
+	y0 = (unsigned int)off / DP6_VRAM_STRIDE;
+	y1 = (unsigned int)(off + len - 1) / DP6_VRAM_STRIDE + 1;
+	dp6fb_mark(info, y0, y1);
 	dp6fb_queue(info);
 }
 
 static void dp6fb_damage_area(struct fb_info *info, u32 x, u32 y, u32 w, u32 h)
 {
+	dp6fb_mark(info, y, y + h);
 	dp6fb_queue(info);
 }
 
@@ -75,6 +130,15 @@ static const struct fb_ops dp6fb_ops = {
 
 static void dp6fb_deferred_io(struct fb_info *info, struct list_head *pagereflist)
 {
+	struct fb_deferred_io_pageref *pageref;
+
+	list_for_each_entry(pageref, pagereflist, list) {
+		unsigned int y0 = (unsigned int)pageref->offset / DP6_VRAM_STRIDE;
+		unsigned int y1 = (unsigned int)(pageref->offset + PAGE_SIZE - 1) /
+				  DP6_VRAM_STRIDE + 1;
+
+		dp6fb_mark(info, y0, y1);
+	}
 	dp6fb_refresh(info);
 }
 
@@ -118,6 +182,7 @@ static int __init dp6fb_init(void)
 		return -ENOMEM;
 	par = info->par;
 	INIT_DELAYED_WORK(&par->work, dp6fb_work);
+	spin_lock_init(&par->lock);
 
 	info->screen_buffer = (void *)DP6_VRAM_P1;
 	info->fbops = &dp6fb_ops;
@@ -134,6 +199,7 @@ static int __init dp6fb_init(void)
 	ret = register_framebuffer(info);
 	if (ret < 0)
 		goto err_defio;
+	dp6fb_mark(info, 0, DP6_LCD_H);
 	dp6fb_refresh(info);
 	return 0;
 

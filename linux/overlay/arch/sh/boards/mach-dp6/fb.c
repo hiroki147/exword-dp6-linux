@@ -8,6 +8,9 @@
  * The frame buffer is accessed through the cached P1 alias so that its pages are normal kernel
  * pages (the P2 alias would break virt_to_page()). A refresh writes back the data cache first,
  * because the DMA reads RAM.
+ *
+ * A refresh only transfers the rows that changed. If a previous DMA transfer is still running
+ * the rows stay marked and are tried again after the next delay.
  */
 #include <linux/fb.h>
 #include <linux/init.h>
@@ -19,6 +22,10 @@
 
 #define REFRESH_DELAY	(HZ / 25)
 
+static bool dp6fb_partial = true;
+module_param_named(partial, dp6fb_partial, bool, 0644);
+MODULE_PARM_DESC(partial, "Transfer only the rows that changed (0: always send the whole frame)");
+
 struct dp6fb_par {
 	struct delayed_work work;
 	u32 palette[16];
@@ -28,6 +35,8 @@ struct dp6fb_par {
 };
 
 static struct fb_info *dp6fb_info;
+
+static void dp6fb_queue(struct fb_info *info);
 
 /* Remember that rows [y0, y1) changed. Coalesced until the refresh runs. */
 static void dp6fb_mark(struct fb_info *info, unsigned int y0, unsigned int y1)
@@ -73,9 +82,18 @@ static void dp6fb_refresh(struct fb_info *info)
 	par->dirty = false;
 	spin_unlock_irqrestore(&par->lock, flags);
 
+	if (!dp6fb_partial) {
+		y0 = 0;
+		y1 = DP6_LCD_H;
+	}
+
 	__flush_wback_region(info->screen_buffer + y0 * DP6_VRAM_STRIDE,
 			     (y1 - y0) * DP6_VRAM_STRIDE);
-	dp6_lcd_refresh_area(y0, y1);
+	if (!dp6_lcd_refresh_async(y0, y1)) {
+		/* DMA still running: keep the rows and try again later. */
+		dp6fb_mark(info, y0, y1);
+		dp6fb_queue(info);
+	}
 }
 
 static void dp6fb_work(struct work_struct *work)

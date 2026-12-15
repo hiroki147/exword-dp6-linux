@@ -69,5 +69,7 @@ void dp6_lcd_refresh_rows(unsigned int y0, unsigned int y1);
 bool dp6_lcd_refresh_async(unsigned int y0, unsigned int y1);
 void dp6_early_console_init(void);
 void dp6_timer_init(void);
+/* dp6_touch.c: IIC0 を共有する他デバイス向けの1バイトレジスタ書き込み */
+int dp6_iic_write_reg(u8 slave, u8 reg, u8 val);
 
 #endif /* __DP6_H */

@@ -8,6 +8,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 - 起動すると画面にコンソールが出て、BusyBox ash の `dp6#` プロンプトになる
 - Xorg + twm + xterm（`dp6x` で起動）と、X を使わないフレームバッファ GUI `dp6gui` の両方が入る
 - タッチは I2C 接続のパネルを evdev に流し、X では tslib、`dp6gui` では直接読む
+- 音声は内蔵コーデック（AK464x 系）を I2C で初期化し、`/dev/dp6audio` へ 8kHz・ステレオの生 PCM を書いて鳴らす
 
 > **注意**: 自己責任で使う。本体のファームウェアは書き換えない（ローダは SD の
 > カーネルを読んで実行するだけ）が、起動後はローダに戻れない。電源キーか電池を抜いて
@@ -54,6 +55,8 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 - BusyBox、musl libc
 - Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
 - `/usr/bin/dp6gui`（X 無し GUI）と、`/usr/bin/dp6x`（X 起動スクリプト）
+- `/usr/bin/dp6cal`、`/usr/bin/dp6touch`（タッチ校正・確認用の SH バイナリ）
+- `/root/*.raw`（オーディオ確認用の合成 PCM。著作権物は含まない）
 - `/etc/X11/xorg.conf`、`/etc/ts.conf`、`/etc/inittab`
 
 **置き方は2通り。** initramfs は次の順に探す。
@@ -142,8 +145,8 @@ dp6cal
 cat /etc/pointercal
 ```
 
-`dp6cal` と `dp6touch` はコンパイル済みの SH バイナリで、このリポジトリには
-含めていない（`linux/build.sh` でも作らない）。手元の rootfs には入れてある。
+`dp6cal` と `dp6touch` はコンパイル済みの SH バイナリで、`rootfs-overlay-dp6`
+から rootfs に入る。
 
 ドライバの状態は sysfs で確認できる。
 
@@ -172,6 +175,51 @@ echo 20 > /sys/module/dp6_touch/parameters/idle_ms
 
 `raw` がタッチしても変わらない場合は、`regs` で `PORTR` の bit5、`PJCR` の
 I2C ピン設定、`MSTPCR2` の I2C0 停止ビットを見る。
+
+## オーディオ
+
+`mach-dp6` の `dp6_audio.c` が、ファームウェア ROM の手順どおりに CPG・FSI
+（SH7724 の `0xfe3c0000`）・コーデックを初期化する。コーデックは IIC0 の
+スレーブ `0x24`（AK464x 系）で、タッチと同じ IIC0 を共有するため
+`dp6_touch.c` 側のロックを使う。
+
+```sh
+cat /proc/dp6audio                  # レジスタ・FIFO・アンダーラン回数
+cat /root/tone440.raw > /dev/dp6audio   # 8kHz S16_LE ステレオの 440Hz (5秒)
+cat /root/stereo440-660.raw > /dev/dp6audio # 左440 / 右660
+cat /root/sweep80-3500.raw > /dev/dp6audio  # 80Hz→3.5kHz スイープ
+cat /proc/dp6audio                  # errors under/over が増えていないか
+```
+
+`/root` のテスト音源はビルド時に `tools/gen-test-pcm.py` が生成する（リポジトリに
+バイナリは置かない）。自前の音声は 8kHz・S16_LE・ステレオの raw に変換してから書く。
+
+```sh
+sox input.ogg -c 2 -r 8000 -b 16 -e signed-integer -t raw out.raw
+cat out.raw > /dev/dp6audio
+```
+
+書き込みは 256KiB のリングバッファに積むだけで即座に戻り、カーネルスレッドが
+0.5〜1ms ごとに FSI FIFO を補充する。SD の読み込みが詰まっても音が途切れにくい。
+データが尽きたら無音で埋めるので、最後のサンプルが繰り返されるノイズも出ない。
+
+サンプリング周波数は `FCLKACR` で決まり、実測に合わせて既定値は `0x2e`
+（約 8036Hz）にしてある。実行中に変更すると自動で再初期化される。
+
+```sh
+echo 0x2e > /sys/module/dp6_audio/parameters/fclkacr
+echo "rate 0x2e" > /proc/dp6audio
+```
+
+音量は `volume_shift`（全 PCM の右シフト、既定 `1` = -6dB）で調整する。
+
+```sh
+echo 2 > /sys/module/dp6_audio/parameters/volume_shift  # -12dB
+echo 0 > /sys/module/dp6_audio/parameters/volume_shift  # 元の音量
+```
+
+その他のモジュールパラメータは `hp`（ヘッドホン用の初期化表）、`gpio`、
+`tone_amp`（`echo tone` の振幅）。
 
 ## 画面更新と CPU 負荷
 
@@ -297,7 +345,8 @@ bash linux/build.sh all
 ```
 
 `all` は Buildroot で sh4aeb + musl のツールチェーンと rootfs を作り、
-`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui` を rootfs に入れる。
+`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui` とオーディオ確認用の
+合成 PCM（`tools/gen-test-pcm.py`）を rootfs に入れる。
 その後、カーネルに BusyBox と init だけの initramfs を埋め込む。
 
 `dp6kern.bin` を SD の FAT ルートに、`rootfs.ext2` を同じ FAT ルート

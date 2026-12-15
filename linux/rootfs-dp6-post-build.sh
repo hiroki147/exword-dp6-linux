@@ -9,3 +9,6 @@ TOP=$(cd "$(dirname "$0")/.." && pwd)
 make -C "$TOP/apps/gui" CROSS="${HOST_DIR}/bin/sh4aeb-buildroot-linux-musl-"
 install -D -m 0755 "$TOP/apps/gui/dp6gui" "${TARGET_DIR}/usr/bin/dp6gui"
 rm -f "$1/etc/init.d/S10udev"
+
+# オーディオの動作確認用に合成した PCM を生成する (著作権物は含まない)
+python3 "$TOP/tools/gen-test-pcm.py" "${TARGET_DIR}/root"

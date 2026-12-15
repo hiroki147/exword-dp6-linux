@@ -309,12 +309,19 @@ static int dp6_iic_xfer(u8 value, int mode, int step)
 	return dp6_iic_wait_byte(step);
 }
 
+/*
+ * IIC0 はタッチ(0x90/0x91)とオーディオコーデック(0x24)が共有する。
+ * 1トランザクション(START..STOP)ごとにこのロックを取る。
+ */
+static DEFINE_MUTEX(dp6_iic_lock);
+
 /* ROM は SR.BL を立てて転送する。ここでは割り込みを切って1トランザクションを実行 */
 static int dp6_iic_command(u8 cmd)	/* ROM 0x97114 */
 {
 	unsigned long flags;
 	int ret;
 
+	mutex_lock(&dp6_iic_lock);
 	local_irq_save(flags);
 	dp6_iic_open();
 	ret = dp6_iic_start();
@@ -328,6 +335,7 @@ static int dp6_iic_command(u8 cmd)	/* ROM 0x97114 */
 	}
 	dp6_iic_close();
 	local_irq_restore(flags);
+	mutex_unlock(&dp6_iic_lock);
 	return ret;
 }
 
@@ -337,6 +345,7 @@ static int dp6_iic_read_word(u16 *word)	/* ROM 0x97164 */
 	u8 hi, lo;
 	int ret;
 
+	mutex_lock(&dp6_iic_lock);
 	local_irq_save(flags);
 	dp6_iic_open();
 	ret = dp6_iic_start();
@@ -364,6 +373,38 @@ static int dp6_iic_read_word(u16 *word)	/* ROM 0x97164 */
 out:
 	dp6_iic_close();
 	local_irq_restore(flags);
+	mutex_unlock(&dp6_iic_lock);
+	return ret;
+}
+
+/*
+ * 他のデバイス(オーディオコーデック等)向けの3バイト書き込み: [slave][reg][val]。
+ * ROM 0x34d82 のループ1周分と同じ手順 (open, start, xfer x3, STOP待ち, close)。
+ * slave は R/W ビット込みの8bit表記 (コーデックは 0x24)。NACK は ROM と同じく検出しない。
+ */
+int dp6_iic_write_reg(u8 slave, u8 reg, u8 val)
+{
+	unsigned long flags;
+	int ret;
+
+	mutex_lock(&dp6_iic_lock);
+	(void)dp6_touch_iic_power();
+	local_irq_save(flags);
+	dp6_iic_open();
+	ret = dp6_iic_start();
+	if (!ret)
+		ret = dp6_iic_xfer(slave, 0, ST_ADDR_W);
+	if (!ret)
+		ret = dp6_iic_xfer(reg, 0, ST_CMD);
+	if (!ret)
+		ret = dp6_iic_xfer(val, 1, ST_CMD);
+	if (!ret) {
+		dp6_iic_clear_wait();
+		(void)dp6_iic_wait(ST_STOP, ICSR_BUSY, false, IIC_STOP_US);
+	}
+	dp6_iic_close();
+	local_irq_restore(flags);
+	mutex_unlock(&dp6_iic_lock);
 	return ret;
 }
 

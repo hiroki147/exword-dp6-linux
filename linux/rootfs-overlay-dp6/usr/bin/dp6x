@@ -20,12 +20,14 @@ export TSLIB_CALIBFILE=/etc/pointercal
 export TSLIB_CONFFILE=/etc/ts.conf
 
 Xorg :0 vt2 -s 0 -nolisten tcp -noreset -logfile /tmp/Xorg.log > /tmp/xout.txt 2>&1 &
+xpid=$!
 i=0
-while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 300 ]; do
-  usleep 100000
+while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 600 ]; do
+  kill -0 "$xpid" 2>/dev/null || break
+  usleep 50000
   i=$((i+1))
 done
 export DISPLAY=:0
 twm > /tmp/twm.txt 2>&1 &
 usleep 500000
-xterm -geometry 80x22+0+0 -fn fixed > /tmp/xterm.txt 2>&1 &
+xterm -geometry 80x22+0+0 -fn fixed -j > /tmp/xterm.txt 2>&1 &

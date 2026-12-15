@@ -177,13 +177,12 @@ static inline void sdhi_clear_irq(struct dp6_sdhi_host *host)
 }
 
 /*
- * Poll helper.  The SD clock is slow, but the next block / the response
- * normally shows up within about a millisecond, and a usleep_range() that
- * oversleeps (or rounds up to a jiffy) on every block costs more than the
- * transfer itself.  So busy-wait for the first iterations and only sleep
+ * Poll helper.  The SD clock is slow, but a 512-byte block normally shows up
+ * within about a millisecond.  A usleep_range() on every block costs more
+ * than the transfer itself, so busy-wait for about 1.5 ms and only sleep
  * when the wait gets long, so a stuck card does not burn the CPU.
  */
-#define DP6_SDHI_SPIN_COUNT	400
+#define DP6_SDHI_SPIN_COUNT	1500
 
 static inline void dp6_sdhi_relax(unsigned int *spins)
 {

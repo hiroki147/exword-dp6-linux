@@ -5,7 +5,10 @@ CONFIG_SH_DP6=y
 CONFIG_MEMORY_START=0x0c000000
 CONFIG_MEMORY_SIZE=0x01000000
 CONFIG_PHYSICAL_START=0x0c000000
-CONFIG_HZ_100=y
+CONFIG_HZ_250=y
+# 高分解能タイマを有効にする。これが無いと usleep_range(200,500) が 1 jiffy
+# (HZ=100 なら 10ms) に丸められ、SDHI の PIO が 1 ブロックごとに 10ms 眠る。
+CONFIG_HIGH_RES_TIMERS=y
 # 単一コアでXとタッチを同時に動かすので、カーネル内の長い処理でも切り替わるようにする。
 # NO_HZ_IDLE はアイドル中のタイマ割り込みを止め、X待ちのCPU使用率を下げる。
 CONFIG_PREEMPT=y

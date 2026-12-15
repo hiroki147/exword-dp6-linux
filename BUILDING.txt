@@ -2,7 +2,7 @@ DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
 
   There are two filesystems. The kernel carries a very small initramfs
   (BusyBox + /init + musl libc) that only waits for the SD card and switches
-  root. The real root filesystem is rootfs.ext2 on the SD card (64 MB ext4),
+  root. The real root filesystem is rootfs.ext2 on the SD card (128 MB ext4),
   so it is not unpacked into the 16 MB of RAM.
 
   linux/build.sh toolchain runs Buildroot (big endian sh4aeb + musl) and builds

@@ -4,7 +4,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 
 - カーネル: Linux 6.18.65（ビッグエンディアン SH-4A、`mach-dp6`）
 - カーネル内蔵の小さな initramfs（BusyBox + SD をマウントする init）だけを RAM に置く
-- rootfs: SD カード上の ext4（`rootfs.ext2`、64MB）。RAM には展開しない
+- rootfs: SD カード上の ext4（`rootfs.ext2`、128MB）。RAM には展開しない
 - 起動すると画面にコンソールが出て、BusyBox ash の `dp6#` プロンプトになる
 - Xorg + twm + xterm（`dp6x` で起動）と、X を使わないフレームバッファ GUI `dp6gui` の両方が入る
 - タッチは I2C 接続のパネルを evdev に流し、X では tslib、`dp6gui` では直接読む
@@ -17,7 +17,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 ## 必要なもの
 
 - CASIO EX-word DP6（XD-D4800）。確認したファームウェアの版は未記録
-- SD カード（FAT。`rootfs.ext2` 用に 64MB 以上の空き）
+- SD カード（FAT。`rootfs.ext2` 用に 128MB 以上の空き）
 - [libexword](https://github.com/brijohn/libexword) の `exword` / `dict` コマンド
 
 ## インストール
@@ -34,7 +34,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 2. SD カードの**ルート**に次の 2 つを置く。
 
    - `dp6kern.bin` … カーネル（小さい initramfs 入り、約 4.7MB）
-   - `rootfs.ext2` … SD rootfs イメージ（Buildroot が生成する 64MB の ext4）
+   - `rootfs.ext2` … SD rootfs イメージ（Buildroot が生成する 128MB の ext4）
 
    ローダは `\\crd0\dp6kern.bin` を読む。`rootfs.ext2` は Linux 側の
    initramfs が loop マウントする。
@@ -50,7 +50,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 
 ## rootfs.ext2
 
-`rootfs.ext2` は Buildroot が作る 64MB の ext4 イメージで、次のものが入る。
+`rootfs.ext2` は Buildroot が作る 128MB の ext4 イメージで、次のものが入る。
 
 - BusyBox、musl libc
 - Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
@@ -341,7 +341,7 @@ PC（Ubuntu/Mint）で行う。詳しくは [BUILDING.txt](BUILDING.txt)。
 # ツールチェーン + rootfs.ext2 + カーネル（初回は1時間前後）
 bash linux/build.sh all
 # -> build/linux/out/dp6kern.bin  (約 4.7MB)
-# -> build/linux/out/rootfs.ext2   (64MB、SD に置く)
+# -> build/linux/out/rootfs.ext2   (128MB、SD に置く)
 ```
 
 `all` は Buildroot で sh4aeb + musl のツールチェーンと rootfs を作り、

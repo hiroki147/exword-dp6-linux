@@ -1,0 +1,47 @@
+#!/bin/sh
+# クロック分周 0x00 を試す（最後の未検証値）。
+#
+# 0x01 = /4 (6.25MHz) が最速と分かっているが、0x00 が /2 (12.5MHz) の
+# 可能性がある。1ブロックだけ試して失敗なら即 0x01 に戻し、成功しても
+# 512KB の md5 が 0x01 のときと一致したときだけ採用する。
+# 実行中にカードが応答しなくなった場合は電源を切れば 0x01 で戻る。
+LOG=/tmp/logs
+mkdir -p "$LOG"
+D=/dev/mmcblk0p2
+[ -b "$D" ] || D=/dev/mmcblk0p1
+P=/sys/module/dp6_sdhi/parameters/clkdiv
+
+{
+	echo "=== dp6clk $(date) ==="
+	[ -b "$D" ] || { echo "no block device"; exit 1; }
+
+	echo 0x01 > "$P" 2>/dev/null
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	ref=$(dd if="$D" bs=64k count=8 iflag=direct 2>/dev/null |
+		md5sum | cut -d' ' -f1)
+	echo "ref 0x01 md5=$ref"
+
+	echo 0x00 > "$P" 2>/dev/null
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	if ! dd if="$D" of=/dev/null bs=512 count=1 iflag=direct 2>/dev/null; then
+		echo 0x01 > "$P" 2>/dev/null
+		echo "0x00: first block failed, restored 0x01"
+		exit 0
+	fi
+
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	t0=$(cut -d' ' -f1 /proc/uptime)
+	dd if="$D" of=/dev/null bs=64k count=8 iflag=direct 2>/dev/null
+	t1=$(cut -d' ' -f1 /proc/uptime)
+	echo "0x00 512K: $t0 -> $t1"
+
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	chk=$(dd if="$D" bs=64k count=8 iflag=direct 2>/dev/null |
+		md5sum | cut -d' ' -f1)
+	if [ "$chk" = "$ref" ]; then
+		echo "0x00: md5 matches, KEPT"
+	else
+		echo 0x01 > "$P" 2>/dev/null
+		echo "0x00: md5 differs ($chk), restored 0x01"
+	fi
+} 2>&1 | tee "$LOG/clk.log"

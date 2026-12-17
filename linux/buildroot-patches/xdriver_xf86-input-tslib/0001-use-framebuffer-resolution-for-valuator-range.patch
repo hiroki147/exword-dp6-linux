@@ -1,0 +1,61 @@
+--- a/src/tslib.c
++++ b/src/tslib.c
+@@ -48,6 +48,11 @@
+ #include <sys/time.h>
+ #include <time.h>
+ #include <stdint.h>
++#include <stdlib.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <linux/fb.h>
+ 
+ #if defined (__FreeBSD__)
+ #include <dev/evdev/input.h>
+@@ -406,6 +411,31 @@
+ # define ABS_CNT (ABS_MAX+1)
+ #endif
+ 
++static void xf86TslibFbSize(int *width, int *height)
++{
++	const char *cal;
++	struct fb_var_screeninfo var;
++	int fd;
++
++	/* Without a calibration file tslib passes raw counts through;
++	 * leave the raw evdev range alone in that case. */
++	cal = getenv("TSLIB_CALIBFILE");
++	if (!cal)
++		cal = "/etc/pointercal";
++	if (access(cal, R_OK) != 0)
++		return;
++
++	fd = open("/dev/fb0", O_RDONLY);
++	if (fd < 0)
++		return;
++	if (ioctl(fd, FBIOGET_VSCREENINFO, &var) == 0 &&
++	    var.xres > 0 && var.yres > 0) {
++		*width = var.xres;
++		*height = var.yres;
++	}
++	close(fd);
++}
++
+ static int xf86TslibInit(__attribute__ ((unused)) InputDriverPtr drv,
+ 			 InputInfoPtr pInfo,
+ 			 __attribute__ ((unused)) int flags)
+@@ -580,6 +610,14 @@
+ 		}
+ 	}
+ 
++	/*
++	 * The tslib filters (linear calibration) return coordinates in
++	 * framebuffer pixels, not raw touch-controller counts.  Use the
++	 * framebuffer resolution for the valuator range when calibrated so
++	 * the server does not rescale the coordinates a second time.
++	 */
++	xf86TslibFbSize(&priv->width, &priv->height);
++
+ 	/* Return the configured device */
+ 	return Success;
+ }

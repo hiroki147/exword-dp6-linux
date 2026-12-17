@@ -43,7 +43,7 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
    - ヘッダとチェックサムを確認して、見つけた内容を画面に出す。
    - ENTER でカーネルを起動する。**戻れない。**
    - initramfs が SD を待ち、rootfs をマウントして `switch_root` する。
-   - ブートログのあと `DP6 Linux (BusyBox init)` と出て `dp6#` になる。
+   - 起動ログは画面に出さず、`DP6 Linux (BusyBox init)` と `dp6#` だけになる。
 
    SD が見つからないときは initramfs のレスキューシェルに落ちる。
    `cat /proc/partitions` と `dmesg | tail -n 40` で SDHI の状態を確認できる。
@@ -55,18 +55,53 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 - BusyBox、musl libc
 - Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
 - `/usr/bin/dp6gui`（X 無し GUI）と、`/usr/bin/dp6x`（X 起動スクリプト）
+- `/usr/bin/dp6bootlog`（起動情報と SD 速度の記録）、`/usr/bin/dp6savelogs`（ログ退避）、`/usr/bin/dp6clk`（SD クロック試験）
 - `/usr/bin/dp6cal`、`/usr/bin/dp6touch`（タッチ校正・確認用の SH バイナリ）
 - `/root/*.raw`（オーディオ確認用の合成 PCM。著作権物は含まない）
 - `/etc/X11/xorg.conf`、`/etc/ts.conf`、`/etc/inittab`
 
 **置き方は2通り。** initramfs は次の順に探す。
 
-1. `mmcblk0p2` / `mmcblk1p2` を ext4 でマウント（SD を `p1=FAT / p2=ext4` に区切る）
+1. ext4/ext2 の専用パーティション（`p2` を優先し、`p1`/`p3`/`p4` も試す）。
+   `p1=FAT / p2=ext4` でも、カード全体を ext4 1 パーティションにしてもよい。
 2. FAT パーティションのルートにある `rootfs.ext2` を loop マウント
 3. 同じ場所の `rootfs.sqfs` を squashfs で loop マウント
 
-p2 に直接書く方が単純で速い。FAT のルートにイメージを置く方法は、カードの
-レイアウトを変えずに `dp6kern.bin` と同じ場所へ置ける。
+**専用パーティション（p2）の方が速い。** FAT 上の `rootfs.ext2` は
+`ext4 → loop → FAT → SD` の二重構造になり、X の起動中に書き込みで
+待たされることがある。カードのレイアウトを変えたくない場合は今まで通り
+`rootfs.ext2` を FAT のルートに置けばよい（両方とも自動で認識する）。
+
+どちらの構成でも、起動時に `/tmp`・`/run`・`/dev/shm` を tmpfs にマウントする。
+X のログやソケットが SD への書き込みで詰まらないようにするため。rootfs の
+ext4 ジャーナルは無効にしてある（`tools/dp6sd.sh nojournal`、イメージ生成時も
+自動で外す）。ジャーナルのリプレイが起動直後のカードを busy にして X を待たせる
+のを避けるため。
+
+```sh
+# カードを丸ごと作り直す（p1=FAT32 2GiB, p2=ext4。中身は消える）
+sudo tools/dp6sd.sh layout /dev/sdX
+
+# rootfs を p2 に書き、p1 の dp6kern.bin と予備 rootfs.ext2 も更新
+sudo tools/dp6sd.sh rootfs /dev/sdX
+
+# p2 の dp6x / dp6bootlog / dp6savelogs / dp6clk / xorg.conf / tslib ドライバだけ差し替え
+# （イメージ全体を dd しないので /etc/pointercal を残せる）
+sudo tools/dp6sd.sh scripts /dev/sdX
+
+# p1 の dp6kern.bin だけ差し替え
+sudo tools/dp6sd.sh kernel /dev/sdX
+
+# p2 のジャーナルを無効化（ext2 相当）
+sudo tools/dp6sd.sh nojournal /dev/sdX
+
+# p2 の /root/logs（dp6savelogs で退避したログ）を削除
+sudo tools/dp6sd.sh rmlogs /dev/sdX
+```
+
+デバイスは `/dev/sdX2` のようにパーティションで指定してもよい。ルートや
+スワップに使われているディスクは拒否する。`layout` と `rootfs` は確認
+プロンプトが出る（`FORCE=1` で省略）。
 
 ```sh
 # p2 に直接書く（デバイス名は環境に合わせる）
@@ -97,7 +132,12 @@ dp6x
 ```
 
 - 画面: fbdev ドライバ（`/dev/fb0`）。パネルは `mach-dp6` のフレームバッファ
-- ポインタ: tslib ドライバ。`/dev/input/event1` と `/etc/pointercal` を使う
+- ポインタ: tslib ドライバ。`/dev/input/event1` と `/etc/pointercal` を使う。
+  カーネルは生の 12bit 値（0〜4095）を出し、tslib の `linear` が校正済みの
+  画面座標（528×320）へ変換する。xf86-input-tslib はそのままでは valuator の
+  範囲を evdev の raw 最大値にして X 側でもう一度画面へ拡縮してしまうため、
+  `linux/buildroot-patches/xdriver_xf86-input-tslib/` のパッチで
+  valuator の範囲を `/dev/fb0` の解像度に合わせている
 - キーボード: evdev ドライバ（`/dev/input/event0`）
 - ウィンドウマネージャ: twm。`~/.twmrc` が無ければ `system.twmrc` から作る
 - ターミナル: xterm。フォントは `fixed`
@@ -108,17 +148,42 @@ dp6x
 - fbdev の `shadow` モジュールは読み込むが、X の描画はフレームバッファへ直接行う
 - tslib の端末は `event1`、evdev のキーボードは `event0` 固定
 
-起動に失敗したときは次のログを見る。
+ログはすべて tmpfs の `/tmp/logs/` に置き、起動中や X の動作中は SD に
+一切書かない（カードが busy になると読み出しが止まって X が待つため）。
+`/tmp` は tmpfs なので再起動すると消える。SD へ残したいときだけ
+`dp6savelogs` を実行する。
 
 ```sh
 cat /tmp/Xorg.log
 cat /tmp/xout.txt
 cat /tmp/twm.txt
 cat /tmp/xterm.txt
+cat /tmp/logs/xfail.log      # X が起動できなかったときの /proc/<pid>/stack など
+cat /tmp/logs/xdiag.txt      # 起動 150 秒後の状態
+
+# 必要なときだけ SD の /root/logs へ退避（書き込み後しばらくカードが遅くなる）
+dp6savelogs
+cat /root/logs/Xorg.log
+cat /root/logs/xfail.log
 ```
 
-`dp6diag` は同じ X 起動を診断用に行い、`/tmp/diag.txt` と各ログを SD の
-FAT パーティションへコピーする。
+不要になった SD の `/root/logs` は `sudo tools/dp6sd.sh rmlogs /dev/sdX`、
+または DP6 上で `rm -rf /root/logs` で消せる。
+
+`HOME` は `/tmp` にしてある。X や twm が `~/.Xauthority` などを書いても
+SD の書き込み待ちで止まらないようにするため。
+
+起動時の情報と SD の読み出し速度は `dp6bootlog` が `/tmp/logs/` に残す
+（起動中は SD に書かない）。PC で見たいときは `dp6savelogs` で退避する。
+
+```sh
+cat /tmp/logs/boot.log
+cat /tmp/logs/io.log
+cat /root/logs/dmesg.log    # dp6savelogs 後
+```
+
+`dp6clk` は SD クロック分周 `0x00` を試す手動ツール。結果は
+`/tmp/logs/clk.log` に残る。
 
 X の小さな描画が重い原因は、画面更新が毎回フレームバッファ全体の DMA に
 なっていたこと。現在は変更行だけを送る（下の「画面更新と CPU 負荷」）。
@@ -135,11 +200,19 @@ X の小さな描画が重い原因は、画面更新が毎回フレームバッ
 - 出力: evdev の `ABS_X` / `ABS_Y` / `BTN_TOUCH`
 - アイドル時はペン線だけを見て、接触中だけ I2C を読む
 
-生の値は 12bit で、校正はユーザー空間で行う。
+生の値は 12bit（0〜4095）で、タッチパネルは液晶の外（ツールバー側）まで
+貼られているため、校正はユーザー空間のアフィン変換で行う。`dp6cal` は
+5点から最小二乗で `/etc/pointercal`（7整数、SCALE=65536）を作り、
+`-t` で同じ式を直接フレームバッファに描いて確認できる。X は tslib の
+`linear` プラグイン経由でその結果を使う。`xf86-input-tslib` 側の valuator
+範囲は上記のパッチで画面解像度に合わせてあるので、校正結果がそのまま
+ポインタ位置になる（二重に拡縮されない）。
 
 ```sh
-# 4点をタッチして /etc/pointercal を作る（tslib の linear プラグインが読む）
+# 5点をタッチして /etc/pointercal を作る（tslib の linear プラグインが読む）
 dp6cal
+# 同じ pointercal を画面に描いて確認
+dp6cal -t
 
 # X での確認
 cat /etc/pointercal
@@ -264,11 +337,14 @@ DMA を開始したら待たずに戻る。前の転送がまだ動いていれ�
 rootfs は **FAT 上の `rootfs.ext2` を loop マウントするより、ext4 の p2 に
 直接置く方が速い**。loop は vfat を経由するため、小さな読み込みが多く遅くなる。
 
-起動メッセージ自体を減らしたい場合は、カーネル引数に `quiet` を足す。`KCMDLINE`
-を指定すると既定値が置き換わるので、CPU 1/2 を維持するなら `dp6_iclk=2` も書く。
+既定のカーネル引数には `quiet` を入れてあり、起動ログは画面に出さない。
+SD のトレース (`dp6-sdhi: ...`) や init の進捗もコンソールへは出さず、必要な
+情報は `/tmp/logs` と `dmesg` に残す。起動ログを見たいときは `KCMDLINE` で
+`quiet` を外す（`KCMDLINE` を指定すると既定値が置き換わるので、CPU 1/2 を
+維持するなら `dp6_iclk=2` も書く）。
 
 ```sh
-KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2 quiet" bash linux/build.sh kimg
+KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2" bash linux/build.sh kimg
 ```
 
 ## CPU クロック
@@ -327,8 +403,10 @@ dp6gui
     （DP6 では INFO1 のカード検出ビットが効かないため、既定で
     `force_cd=1` 相当。検出ビットに戻すときは `dp6_sdhi.force_cd=0`）
   - `rootfs.ext2` が FAT のルートにあるか（p2 運用なら p2 が ext4 か）
-  - データバスは既定で 1-bit（ファームウェアと同じ）。4-bit を試すときは
-    `dp6_sdhi.bus_width4=1`
+  - データバスは既定で 4-bit（`dp6_sdhi.bus_width4=0` で 1-bit）。
+  - SD クロックの分周は `/sys/module/dp6_sdhi/parameters/clkdiv` で実行中に
+    変えられる（`echo 0x40 > ...`）。0x01 が常に最速とは限らないため、
+    `dd if=/dev/mmcblk0p2 of=/dev/null bs=4k count=64` で測って選ぶ。
 - `dp6x` で X が上がらない … `/tmp/Xorg.log` と `/tmp/xout.txt` を見る。
   `event0` / `event1` の番号、`/dev/fb0`、`/etc/pointercal` を確認する。
 - タッチがずれる … `dp6cal` で `/etc/pointercal` を作り直す。
@@ -345,8 +423,9 @@ bash linux/build.sh all
 ```
 
 `all` は Buildroot で sh4aeb + musl のツールチェーンと rootfs を作り、
-`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui` とオーディオ確認用の
-合成 PCM（`tools/gen-test-pcm.py`）を rootfs に入れる。
+`linux/buildroot-patches/` のパッケージパッチ（xf86-input-tslib の valuator
+範囲修正）を当て、`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui`
+とオーディオ確認用の合成 PCM（`tools/gen-test-pcm.py`）を rootfs に入れる。
 その後、カーネルに BusyBox と init だけの initramfs を埋め込む。
 
 `dp6kern.bin` を SD の FAT ルートに、`rootfs.ext2` を同じ FAT ルート
@@ -374,5 +453,6 @@ DP10（XD-Y6500 / XD-JTY6030）向けの [kuroma6666/exword-dp10-linux](https://
 本リポジトリは GPL-2.0-only（[LICENSE](LICENSE)）。配布するバイナリの対応ソースは
 このリポジトリの、リリースと同じタグである。同梱物の内訳は [NOTICE.md](NOTICE.md)。
 
-Linux カーネル・BusyBox・musl のソースは、それぞれの上流と、このリポジトリの
-`linux/overlay` / `linux/patches` / `third_party/deps.lock` から再現できる。
+Linux カーネル・BusyBox・musl・xf86-input-tslib のソースは、それぞれの上流と、
+このリポジトリの `linux/overlay` / `linux/patches` / `linux/buildroot-patches` /
+`third_party/deps.lock` から再現できる。

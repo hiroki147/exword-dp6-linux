@@ -1,0 +1,20 @@
+#!/bin/sh
+# /tmp/logs (tmpfs) の診断ログを SD の /root/logs へ退避する。
+#
+# 起動時や X の動作中に SD へ書くとカードが busy になり、読み出しが
+# 数十秒止まる。ログは常に tmpfs に置き、見たいときだけこのコマンドを
+# 実行する。書き込み後はしばらくカードが遅くなる点に注意。
+LOG=/tmp/logs
+DST=/root/logs
+
+mkdir -p "$DST"
+if [ -d "$LOG" ]; then
+	cp -f "$LOG"/* "$DST"/ 2>/dev/null
+fi
+for f in /tmp/Xorg.log /tmp/xout.txt /tmp/twm.txt /tmp/xterm.txt; do
+	[ -f "$f" ] && cp -f "$f" "$DST"/
+done
+dmesg > "$DST/dmesg.log" 2>/dev/null
+sync
+echo "saved: $DST"
+ls -l "$DST" 2>/dev/null

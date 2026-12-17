@@ -4,12 +4,14 @@
 # DP6 initramfs.  The kernel image only carries BusyBox and this script; the
 # real root filesystem lives on the SD card, so it does not take up RAM.
 #
-# Two layouts are supported:
-#   - /dev/mmcblk0p2 : a dedicated ext4 rootfs partition
-#   - /dev/mmcblk0p1 (or the whole card) : FAT, with rootfs.ext2 or
-#     rootfs.sqfs in its root, mounted through the loop device
+# Three layouts are supported, in this order:
+#   1) a dedicated ext4/ext2 rootfs partition (p1, p2, p3 or p4)
+#   2) rootfs.ext2 on a FAT partition, mounted through the loop device
+#   3) rootfs.sqfs on a FAT partition, mounted through the loop device
+# Layout 1 is the fastest: it avoids the FAT+loop layers and the ext4
+# journaling writes that made X wait for minutes on the image layout.
 #
-# If neither works, drop to a shell so the SDHI probe can be inspected.
+# If none works, drop to a shell so the SDHI probe can be inspected.
 
 /bin/busybox --install -s
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -17,6 +19,23 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sysfs /sys 2>/dev/null
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+# The candidate partitions are tried in order.  We deliberately try p1 too:
+# a card can be formatted as a single ext4 partition, and an ext4 mount of a
+# FAT partition simply fails.  p2 first keeps the usual "FAT + rootfs" card
+# fast because the dedicated partition wins over the image file.
+ROOT_PARTS="/dev/mmcblk0p2 /dev/mmcblk1p2 /dev/mmcblk0p1 /dev/mmcblk1p1 \
+            /dev/mmcblk0p3 /dev/mmcblk1p3 /dev/mmcblk0p4 /dev/mmcblk1p4"
+# Keep ext4 write activity as low as possible: the card writes at ~11KB/s
+# and every journal commit makes the card busy, which stalls the reads X
+# needs.  A long commit interval and no barriers trade a little crash
+# safety (this is a read-mostly rootfs) for responsiveness.
+ROOT_OPTS="rw,noatime,commit=600,barrier=0,data=writeback"
+# Used when the filesystem has no journal (tools/dp6sd.sh nojournal):
+# ext4 refuses every journal option in that case.
+ROOT_OPTS_PLAIN="rw,noatime"
+
+FAT_PARTS="/dev/mmcblk0p1 /dev/mmcblk1p1 /dev/mmcblk0 /dev/mmcblk1"
 
 rescue()
 {
@@ -28,10 +47,34 @@ rescue()
 	dmesg 2>/dev/null | grep -iE "mmc|sdhi"
 	echo "--- dmesg (tail) ---"
 	dmesg 2>/dev/null | tail -n 60
-	echo "Dropping to a shell.  Example:"
-	echo "  mount -t vfat /dev/mmcblk0p1 /mnt"
+	echo "Dropping to a shell.  Examples:"
+	echo "  mount -t ext4 /dev/mmcblk0p2 /newroot     # dedicated partition"
+	echo "  mount -t vfat /dev/mmcblk0p1 /mnt         # image on FAT"
 	echo "  mount -t ext4 -o loop,rw /mnt/rootfs.ext2 /newroot"
 	exec /bin/sh
+}
+
+# X and its clients write their logs, sockets and temporary files.  Keep
+# those in RAM so a slow SD write can never block the X server in D state.
+setup_tmpfs()
+{
+	if [ -d /newroot/tmp ]; then
+		if mount -t tmpfs -o mode=1777,nosuid,nodev,size=8m tmpfs /newroot/tmp 2>/dev/null; then
+			kmsg "/tmp is tmpfs"
+		fi
+	elif mkdir -p /newroot/tmp 2>/dev/null; then
+		mount -t tmpfs -o mode=1777,nosuid,nodev,size=8m tmpfs /newroot/tmp 2>/dev/null &&
+			kmsg "/tmp is tmpfs"
+	fi
+	if [ -d /newroot/run ]; then
+		mount -t tmpfs -o mode=755,nosuid,nodev,size=2m tmpfs /newroot/run 2>/dev/null &&
+			kmsg "/run is tmpfs"
+	fi
+	# Xorg uses POSIX shared memory for the framebuffer; devtmpfs does not
+	# provide /dev/shm, so mount it here.
+	mkdir -p /newroot/dev/shm 2>/dev/null
+	mount -t tmpfs -o mode=1777,nosuid,nodev,size=4m tmpfs /newroot/dev/shm 2>/dev/null &&
+		kmsg "/dev/shm is tmpfs"
 }
 
 switch_to_root()
@@ -45,7 +88,8 @@ switch_to_root()
 		mknod /newroot/dev/console c 5 1 2>/dev/null
 	fi
 	mount -t devtmpfs devtmpfs /newroot/dev 2>/dev/null
-	echo "DP6: switching root to the SD card"
+	setup_tmpfs
+	kmsg "switching root to the SD card"
 	exec switch_root /newroot /sbin/init
 	echo "DP6: switch_root failed"
 	return 1
@@ -53,7 +97,22 @@ switch_to_root()
 
 mkdir -p /newroot /mnt
 
-echo "DP6: waiting for the SD card..."
+# This runs before any rootfs exists, so the kernel ring buffer is the only
+# place the numbers survive the reboot (dp6bootlog copies dmesg to
+# /tmp/logs/boot.log once the real rootfs is mounted).  Console output is
+# intentionally not duplicated: the kernel boots with "quiet", and logging
+# every progress message to the LCD only makes the screen noisy.
+kmsg()
+{
+	echo "<4>DP6: $*" > /dev/kmsg 2>/dev/null
+}
+
+uptime_s()
+{
+	cut -d' ' -f1 /proc/uptime
+}
+
+kmsg "waiting for the SD card"
 i=0
 while [ $i -lt 600 ]; do
 	[ -b /dev/mmcblk0p1 ] && break
@@ -63,20 +122,58 @@ while [ $i -lt 600 ]; do
 	i=$((i + 1))
 	usleep 100000
 done
-# 1) A dedicated rootfs partition. This is the fastest and safest layout.
-#    Retry only while a p2 exists: on an image-only card this exits at once
-#    instead of waiting, and a p2 that is still being probed gets a chance.
+
+# Before any filesystem is mounted (so the ext4 journal cannot be writing to
+# the card) read the rootfs partition twice and log the wall time.  This
+# separates "the card stalls reads on its own" from "writes make the card
+# busy and reads wait behind them".  The reads bypass the page cache so the
+# second one is not answered from RAM.
+rtest()
+{
+	for d in /dev/mmcblk0p2 /dev/mmcblk1p2 /dev/mmcblk0p1 /dev/mmcblk1p1 /dev/mmcblk0 /dev/mmcblk1; do
+		[ -b "$d" ] || continue
+
+		# Reference checksum at the default divider (0x01 = /4).
+		[ -d /proc/sys/vm ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+		ref=$(dd if="$d" bs=64k count=8 iflag=direct 2>/dev/null |
+			md5sum | cut -d' ' -f1)
+
+		for n in 1 2; do
+			[ -d /proc/sys/vm ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+			t0=$(uptime_s)
+			if dd if="$d" of=/dev/null bs=64k count=8 iflag=direct 2>/dev/null; then
+				r=ok
+			else
+				r=err
+			fi
+			t1=$(uptime_s)
+			kmsg "readtest$n $d 512K: $t0 -> $t1 $r"
+		done
+		kmsg "readref $d md5=$ref"
+		break
+	done
+}
+rtest
+
+
+# 1) A dedicated rootfs partition.  This is the fastest layout: no loop
+#    device and no FAT layer between ext4 and the SD card.
+#    Retry a few times so a p2 that is still being probed gets a chance.
+#    A journal-less filesystem (see tools/dp6sd.sh nojournal) rejects every
+#    journal mount option, so fall back to the plain option string.
 i=0
 while [ $i -lt 3 ]; do
 	found=0
-	for dev in /dev/mmcblk0p2 /dev/mmcblk1p2; do
+	for dev in $ROOT_PARTS; do
 		[ -b "$dev" ] || continue
 		found=1
-		if mount -t ext4 -o rw,noatime "$dev" /newroot 2>/dev/null; then
-			echo "DP6: rootfs partition $dev"
-			switch_to_root
-			umount /newroot
-		fi
+		for o in "$ROOT_OPTS" "$ROOT_OPTS_PLAIN"; do
+			if mount -t ext4 -o "$o" "$dev" /newroot 2>/dev/null; then
+				kmsg "rootfs partition $dev ($o)"
+				switch_to_root
+				umount /newroot
+			fi
+		done
 	done
 	[ $found -eq 1 ] || break
 	i=$((i + 1))
@@ -86,20 +183,23 @@ done
 # 2) A rootfs image file on the FAT partition.  This keeps the card layout
 #    unchanged (the loader can still read dp6kern.bin from the FAT root).
 if [ ! -x /newroot/sbin/init ]; then
-	for dev in /dev/mmcblk0p1 /dev/mmcblk1p1 /dev/mmcblk0 /dev/mmcblk1; do
+	for dev in $FAT_PARTS; do
 		[ -b "$dev" ] || continue
 		mount -t vfat -o rw,noatime "$dev" /mnt 2>/dev/null || continue
 		for img in /mnt/rootfs.ext2 /mnt/rootfs.sqfs; do
 			[ -f "$img" ] || continue
 			case "$img" in
 			*.sqfs) fstype=squashfs; opts=loop ;;
-			*)      fstype=ext4;     opts=loop,rw,noatime ;;
+			*)      fstype=ext4; opts="loop,$ROOT_OPTS" ;;
 			esac
-			if mount -t "$fstype" -o "$opts" "$img" /newroot 2>/dev/null; then
-				echo "DP6: rootfs image $img on $dev"
-				switch_to_root
-				umount /newroot
-			fi
+			for o in "$opts" "loop,$ROOT_OPTS_PLAIN"; do
+				[ "$img" = /mnt/rootfs.sqfs ] && [ "$o" != "$opts" ] && continue
+				if mount -t "$fstype" -o "$o" "$img" /newroot 2>/dev/null; then
+					kmsg "rootfs image $img on $dev ($o)"
+					switch_to_root
+					umount /newroot
+				fi
+			done
 		done
 		umount /mnt
 	done

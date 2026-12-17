@@ -1,0 +1,84 @@
+#!/bin/sh
+# 起動時の情報と SD の読み出し速度を測る。
+#
+# カードへの書き込みは 10KB/s 程度しか出ず、書いたあと数十秒カードが
+# busy になって読み出し (X の起動) が止まる。したがってここでは一切
+# SD に書かない。ログは tmpfs (/tmp/logs) に置き、必要なときだけ
+# dp6savelogs で SD へ退避する。
+#
+# 読み出しテストは書き込みテストより前に、O_DIRECT で行う。ページ
+# キャッシュや直前の書き込みに影響されない値を見るため。
+LOG=/tmp/logs
+mkdir -p "$LOG"
+
+uptime_s() { cut -d' ' -f1 /proc/uptime; }
+
+{
+	echo "=== boot ==="
+	date
+	echo "--- cmdline ---"
+	cat /proc/cmdline 2>/dev/null
+	echo "--- mounts ---"
+	cat /proc/mounts 2>/dev/null
+	echo "--- partitions ---"
+	cat /proc/partitions 2>/dev/null
+	echo "--- meminfo ---"
+	grep -E 'MemTotal|MemFree|MemAvailable' /proc/meminfo 2>/dev/null
+	echo "--- dmesg ---"
+	dmesg 2>/dev/null
+} > "$LOG/boot.log" 2>&1
+
+(
+	echo "=== raw read, no writes ===" > "$LOG/io.log"
+	for n in 1 2 3; do
+		echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+		t0=$(uptime_s)
+		if dd if=/dev/mmcblk0p2 of=/dev/null bs=64k count=8 \
+			iflag=direct 2>/dev/null; then
+			r=ok
+		else
+			r=err
+		fi
+		t1=$(uptime_s)
+		echo "read$n 512K: $t0 -> $t1 $r" >> "$LOG/io.log"
+	done
+
+	# 1リクエストあたりの固定コスト (コマンド相) を見る
+	echo "=== block size ===" >> "$LOG/io.log"
+	for bs in 512 4096 65536; do
+		echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+		n=$((131072 / bs))
+		t0=$(uptime_s)
+		dd if=/dev/mmcblk0p2 of=/dev/null bs=$bs count=$n \
+			iflag=direct 2>/dev/null
+		t1=$(uptime_s)
+		echo "bs=$bs read 128K: $t0 -> $t1" >> "$LOG/io.log"
+	done
+
+	# 最初の 40 リクエストのコマンド相/データ相を dmesg に出す
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	echo 1 > /sys/module/dp6_sdhi/parameters/trace 2>/dev/null
+	echo "=== trace 512K ===" >> "$LOG/io.log"
+	t0=$(uptime_s)
+	dd if=/dev/mmcblk0p2 of=/dev/null bs=64k count=8 \
+		iflag=direct 2>/dev/null
+	t1=$(uptime_s)
+	echo "512K : $t0 -> $t1" >> "$LOG/io.log"
+	# Trace は dmesg に大量の行を出す。画面とリングバッファを埋めない
+	# よう、読み取りが終わったらすぐ止める。
+	echo 0 > /sys/module/dp6_sdhi/parameters/trace 2>/dev/null
+
+	# 分周が /4 (CLK 0101) で固定されているか確認する
+	echo "=== clock ===" >> "$LOG/io.log"
+	for try in 1 2 3; do
+		echo 0x01 > /sys/module/dp6_sdhi/parameters/clkdiv 2>/dev/null
+		usleep 100000
+		clk=$(dmesg 2>/dev/null | grep 'clkdiv -> 0x01' | tail -n 1)
+		echo "try$try: $clk" >> "$LOG/io.log"
+		case "$clk" in
+		*'-> 0101)'*) break ;;
+		esac
+	done
+	dmesg 2>/dev/null | grep -E 'dp6-sdhi: op' >> "$LOG/io.log"
+	echo "done" >> "$LOG/io.log"
+) &

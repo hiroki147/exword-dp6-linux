@@ -1,6 +1,12 @@
 #!/bin/sh
+# X を起動する。診断は tmpfs の /tmp/logs に残し、画面はログで埋めない。
+LOGS=/tmp/logs
+msg() { echo "dp6x: $*" >> "$LOGS/dp6x.log" 2>/dev/null; }
+
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
-echo "1 1 1 1" > /proc/sys/kernel/printk
+# コンソールには警告以上だけ出す。カーネルの info (SD のトレースなど) を
+# 画面に流さないため、既定の 7 ではなく 4 にする。
+echo "4 4 1 4" > /proc/sys/kernel/printk
 echo -e '\033[?25l' > /dev/tty1
 
 mkdir -p /dev/pts
@@ -8,26 +14,97 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 
 mkdir -p /tmp/fakegfx/fb0/device
 ln -sf ../../../bus/platform /tmp/fakegfx/fb0/device/subsystem
-mount -o bind /tmp/fakegfx /sys/class/graphics
+mount -o bind /tmp/fakegfx /sys/class/graphics 2>/dev/null
 
-export HOME=/root
-if [ ! -f $HOME/.twmrc ]; then
-  { echo RandomPlacement; [ -f /usr/share/X11/twm/system.twmrc ] && cat /usr/share/X11/twm/system.twmrc; } > $HOME/.twmrc
+# HOME を tmpfs(/tmp) に置く。Xorg や twm が ~/.Xauthority / ~/.twmrc を
+# 書いても SD の I/O 待ちで止まらないようにする。
+export HOME=/tmp TMPDIR=/tmp
+mkdir -p /tmp/logs
+if [ ! -f "$HOME/.twmrc" ]; then
+  { echo RandomPlacement; [ -f /usr/share/X11/twm/system.twmrc ] && cat /usr/share/X11/twm/system.twmrc; } > "$HOME/.twmrc"
 fi
 
 export TSLIB_TSDEVICE=/dev/input/event1
 export TSLIB_CALIBFILE=/etc/pointercal
 export TSLIB_CONFFILE=/etc/ts.conf
 
+# ログは tmpfs に書く。SD へ書くとカードが busy になり X の読み出しが
+# 止まるため、ここでは SD に一切書かない。必要なときだけ dp6savelogs を
+# 実行して /root/logs へ退避する。
+
+msg "start Xorg"
 Xorg :0 vt2 -s 0 -nolisten tcp -noreset -logfile /tmp/Xorg.log > /tmp/xout.txt 2>&1 &
 xpid=$!
 i=0
-while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 600 ]; do
+while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 2400 ]; do
   kill -0 "$xpid" 2>/dev/null || break
+  if [ $((i % 40)) -eq 0 ]; then
+    st=$(sed -n 's/^[0-9]* (\(.*\)) \([A-Z]\).*/\2/p' "/proc/$xpid/stat" 2>/dev/null)
+    msg "wait $((i / 20))s pid=$xpid state=$st wchan=$(cat "/proc/$xpid/wchan" 2>/dev/null)"
+  fi
   usleep 50000
   i=$((i+1))
 done
+
+if [ -S /tmp/.X11-unix/X0 ]; then
+  msg "X socket ready"
+else
+  msg "X socket missing (state=$st i=$i), dumping"
+  {
+    echo "=== /proc/$xpid/status ==="
+    cat "/proc/$xpid/status" 2>/dev/null
+    echo "=== /proc/$xpid/wchan ==="
+    cat "/proc/$xpid/wchan" 2>/dev/null
+    echo
+    echo "=== /proc/$xpid/stack ==="
+    cat "/proc/$xpid/stack" 2>/dev/null
+    echo "=== /proc/$xpid/syscall ==="
+    cat "/proc/$xpid/syscall" 2>/dev/null
+    echo "=== /tmp/Xorg.log ==="
+    cat /tmp/Xorg.log 2>/dev/null
+    echo "=== /tmp/xout.txt ==="
+    cat /tmp/xout.txt 2>/dev/null
+    echo "=== loadavg ==="
+    cat /proc/loadavg 2>/dev/null
+    echo "=== meminfo ==="
+    cat /proc/meminfo 2>/dev/null
+  } > "$LOGS/xfail.log" 2>&1
+  echo "<3>dp6x: X failed, see /tmp/logs/xfail.log" > /dev/kmsg 2>/dev/null
+fi
+
 export DISPLAY=:0
 twm > /tmp/twm.txt 2>&1 &
 usleep 500000
 xterm -geometry 80x22+0+0 -fn fixed -j > /tmp/xterm.txt 2>&1 &
+msg "twm+xterm started"
+
+# 起動から 150 秒後に状態を tmpfs に残す（SD へは書かない）。
+(
+  sleep 150
+  {
+    echo "=== date ==="
+    date
+    echo "=== ps ==="
+    ps
+    echo "=== free ==="
+    free
+    echo "=== fb/input ==="
+    ls -l /dev/fb0 /dev/input/ 2>&1
+    echo "=== socket ==="
+    ls -l /tmp/.X11-unix/ 2>&1
+    echo "=== mounts ==="
+    cat /proc/mounts 2>/dev/null
+    echo "=== meminfo ==="
+    cat /proc/meminfo 2>/dev/null
+    echo "=== dmesg (tail) ==="
+    dmesg 2>/dev/null | tail -n 40
+    echo "=== xout ==="
+    cat /tmp/xout.txt 2>/dev/null
+    echo "=== Xorg.log (tail) ==="
+    tail -n 60 /tmp/Xorg.log 2>/dev/null
+    echo "=== twm ==="
+    cat /tmp/twm.txt 2>/dev/null
+    echo "=== xterm ==="
+    cat /tmp/xterm.txt 2>/dev/null
+  } > /tmp/logs/xdiag.txt 2>&1
+) &

@@ -22,7 +22,10 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
+#include <linux/mmc/core.h>
 #include <linux/mmc/host.h>
+#include <linux/mutex.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
 #include <linux/module.h>
@@ -100,30 +103,33 @@ struct dp6_sdhi_host {
 	struct mmc_host *mmc;
 	u8 *bounce;
 	u8 clkdiv;
+	struct mutex io_lock;	/* serialises requests against clkdiv changes */
 	bool initialized;
 	bool present;
 	bool app_cmd;
 };
 
-/* Divider written to CLK_CTL (low byte).  The firmware uses 0x40 during
- * identification, so that is the default here.  A smaller value gives a
- * faster clock (0x10 is the value that worked on the sibling machine).
- * Override with dp6_sdhi.clkdiv= on the kernel command line.  If you see
- * many CRC/timeout errors, try dp6_sdhi.clkdiv=0x40 (or 0x80).
+/* Divider written to CLK_CTL (low byte).  The ROM writes 0x40, 0x80 or 0x01
+ * while it brings the card up; which value means which frequency is not
+ * documented, so this is measurable at run time through the module
+ * parameter: echo 0x80 > /sys/module/dp6_sdhi/parameters/clkdiv
+ * and time a read.  Smaller is not necessarily faster.
  */
 static unsigned int clkdiv = 0x01;
-module_param(clkdiv, uint, 0444);
-MODULE_PARM_DESC(clkdiv, "SDHI clock divider (CLK_CTL low byte, default 0x01)");
+
+static struct dp6_sdhi_host *clkdiv_host;
 
 /*
- * The DP6 firmware runs its own MMC card in 1-bit mode and never sends
- * ACMD6.  The MMC core does send ACMD6, so 4-bit should work as well, but
- * the wiring has only been proven at 1 bit.  Start there; once a boot has
- * been verified, dp6_sdhi.bus_width4=1 can enable the wider bus.
+ * The firmware initialises the controller for 4-bit (OPTION bit 15 = 0) and
+ * releases the data pins, but its own card code only ever sends ACMD41 and
+ * never ACMD6, so it stays on one data line.  Linux does send ACMD6, and
+ * 4-bit has been verified on the real hardware.  Use the wider bus by
+ * default; dp6_sdhi.bus_width4=0 goes back to 1-bit if a card misbehaves.
  */
-static bool bus_width4;
+static bool bus_width4 = true;
 module_param(bus_width4, bool, 0444);
-MODULE_PARM_DESC(bus_width4, "advertise a 4-bit data bus (default 1-bit)");
+MODULE_PARM_DESC(bus_width4, "advertise a 4-bit data bus (default 4-bit)");
+
 
 static bool cd_invert;
 module_param(cd_invert, bool, 0444);
@@ -147,8 +153,27 @@ MODULE_PARM_DESC(force_cd, "ignore INFO1 card detect and always report a card (d
  * commands (and every data phase) to dmesg.  Errors are always logged.
  */
 static unsigned int trace;
-module_param(trace, uint, 0444);
-MODULE_PARM_DESC(trace, "log the first card commands to dmesg (default 0 = off)");
+static unsigned int trace_left;
+
+static int dp6_sdhi_trace_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int v;
+	int ret = kstrtouint(val, 0, &v);
+
+	if (ret)
+		return ret;
+	trace = v ? 1 : 0;
+	trace_left = 40;
+	return 0;
+}
+
+static const struct kernel_param_ops dp6_sdhi_trace_ops = {
+	.set = dp6_sdhi_trace_set,
+	.get = param_get_uint,
+};
+
+module_param_cb(trace, &dp6_sdhi_trace_ops, &trace, 0644);
+MODULE_PARM_DESC(trace, "log the next data requests to dmesg (write 1 to arm)");
 
 /*
  * The firmware waits 100 ms after CMD0/CMD7/ACMD6.  That only costs boot
@@ -178,11 +203,16 @@ static inline void sdhi_clear_irq(struct dp6_sdhi_host *host)
 
 /*
  * Poll helper.  The SD clock is slow, but a 512-byte block normally shows up
- * within about a millisecond.  A usleep_range() on every block costs more
- * than the transfer itself, so busy-wait for about 1.5 ms and only sleep
- * when the wait gets long, so a stuck card does not burn the CPU.
+ * within about a millisecond.
+ *
+ * CONFIG_HZ is 250 here, so usleep_range(200, 500) actually sleeps for a
+ * whole 4 ms tick.  When the card is busy (because ext4 is writing) a block
+ * can take 2-4 ms to arrive; falling into that sleep then costs 4 ms for
+ * every 512-byte block, which is exactly the ~70 KB/s sustained rate we
+ * measured.  Busy-wait long enough to cover those short delays and only
+ * sleep for genuinely long stalls.
  */
-#define DP6_SDHI_SPIN_COUNT	1500
+#define DP6_SDHI_SPIN_COUNT	6000
 
 static inline void dp6_sdhi_relax(unsigned int *spins)
 {
@@ -282,6 +312,68 @@ static void dp6_sdhi_set_bus_width(struct dp6_sdhi_host *host, unsigned char w)
 		reg |= OPTION_BUS_WIDTH1;
 	sdhi_write(host, SDHI_OPTION, reg);
 }
+
+/*
+ * The clock divider can be changed while the system runs, so the fastest
+ * value for a card can be measured without rebuilding:
+ *   echo 0x80 > /sys/module/dp6_sdhi/parameters/clkdiv
+ */
+static int dp6_sdhi_clkdiv_set(const char *val, const struct kernel_param *kp)
+{
+	struct dp6_sdhi_host *host = clkdiv_host;
+	unsigned int v;
+	int ret;
+
+	ret = kstrtouint(val, 0, &v);
+	if (ret)
+		return ret;
+
+	clkdiv = v & CLK_CTL_DIV_MASK;
+	if (!host || !host->initialized)
+		return 0;
+
+	host->clkdiv = clkdiv;
+	/*
+	 * Changing the divider while a request is in flight does not latch,
+	 * so wait for the driver's io lock first.  Even then the first write
+	 * sometimes stays at the old value; retry a few times and report
+	 * what actually stuck.
+	 */
+	mutex_lock(&host->io_lock);
+	{
+		u16 before = sdhi_read(host, SDHI_CLK_CTL);
+		u16 after = before;
+		int try;
+
+		for (try = 0; try < 3; try++) {
+			u16 clk = sdhi_read(host, SDHI_CLK_CTL);
+
+			/* The divider only latches while the clock is stopped. */
+			sdhi_write(host, SDHI_CLK_CTL, clk & ~CLK_CTL_SCLKEN);
+			usleep_range(2000, 3000);
+			clk = (clk & ~CLK_CTL_DIV_MASK) | clkdiv;
+			sdhi_write(host, SDHI_CLK_CTL, clk);
+			usleep_range(2000, 3000);
+			sdhi_write(host, SDHI_CLK_CTL, clk | CLK_CTL_SCLKEN);
+			usleep_range(2000, 3000);
+			after = sdhi_read(host, SDHI_CLK_CTL);
+			if ((after & CLK_CTL_DIV_MASK) == clkdiv)
+				break;
+		}
+		pr_info("dp6-sdhi: clkdiv -> 0x%02x (CLK %04x -> %04x)\n",
+			clkdiv, before, after);
+	}
+	mutex_unlock(&host->io_lock);
+	return 0;
+}
+
+static const struct kernel_param_ops dp6_sdhi_clkdiv_ops = {
+	.set = dp6_sdhi_clkdiv_set,
+	.get = param_get_uint,
+};
+
+module_param_cb(clkdiv, &dp6_sdhi_clkdiv_ops, &clkdiv, 0644);
+MODULE_PARM_DESC(clkdiv, "SDHI clock divider (CLK_CTL low byte, 0x01..0x80)");
 
 /* ------------------------------------------------------------------ */
 /* Command phase                                                       */
@@ -523,10 +615,17 @@ static int dp6_sdhi_read_block(struct dp6_sdhi_host *host, u8 *buf,
 
 	sdhi_write(host, SDHI_INFO2, ~((u16)INFO2_BRE));
 
-	for (i = 0; i < len / 2; i++) {
-		u16 v = sdhi_read(host, SDHI_BUF0);
-		buf[2 * i] = v >> 8;
-		buf[2 * i + 1] = v & 0xff;
+	/*
+	 * This CPU and the card are both big-endian, so a 16-bit FIFO word is
+	 * exactly the two bytes in the buffer.  Store the halfword directly:
+	 * the byte-at-a-time store also worked but costs two stores and a
+	 * shift for every word, which is measurable on this bus.
+	 */
+	{
+		u16 *p = (u16 *)buf;
+
+		for (i = 0; i < len / 2; i++)
+			p[i] = sdhi_read(host, SDHI_BUF0);
 	}
 
 	return 0;
@@ -548,9 +647,13 @@ static int dp6_sdhi_write_block(struct dp6_sdhi_host *host, const u8 *buf,
 
 	sdhi_write(host, SDHI_INFO2, ~((u16)INFO2_BWE));
 
-	for (i = 0; i < len / 2; i++) {
-		u16 v = ((u16)buf[2 * i] << 8) | buf[2 * i + 1];
-		sdhi_write(host, SDHI_BUF0, v);
+	/* Writes stay on the 16-bit path: a wrong 32-bit write would corrupt
+	 * the filesystem, and writes are rare compared with reads. */
+	{
+		const u16 *p = (const u16 *)buf;
+
+		for (i = 0; i < len / 2; i++)
+			sdhi_write(host, SDHI_BUF0, p[i]);
 	}
 
 	return 0;
@@ -640,7 +743,11 @@ static void dp6_sdhi_request(struct mmc_host *mmc, struct mmc_request *mrq)
 {
 	struct dp6_sdhi_host *host = mmc_priv(mmc);
 	struct mmc_data *data = mrq->data;
+	ktime_t t0 = ktime_get();
+	ktime_t t_cmd = t0, t_data = t0;
 	int err = 0;
+
+	mutex_lock(&host->io_lock);
 
 	if (!host->initialized) {
 		err = -ENODEV;
@@ -658,6 +765,7 @@ static void dp6_sdhi_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	if (data && mrq->cmd->opcode == 6 && !host->app_cmd) {
 		mrq->cmd->error = -EINVAL;
 		data->error = -EINVAL;
+		mutex_unlock(&host->io_lock);
 		mmc_request_done(mmc, mrq);
 		return;
 	}
@@ -688,11 +796,13 @@ static void dp6_sdhi_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	}
 
 	err = dp6_sdhi_send_cmd(host, mrq->cmd);
+	t_cmd = ktime_get();
 	if (err)
 		goto done;
 
 	if (data)
 		err = dp6_sdhi_transfer(host, mrq);
+	t_data = ktime_get();
 
 	/*
 	 * Safety net: if a CMD6 status read still fails here, it only reads
@@ -723,6 +833,17 @@ done:
 		}
 	}
 
+	if (data && trace && trace_left) {
+		trace_left--;
+		pr_info("dp6-sdhi: op %u %u x %u cmd=%lld us data=%lld us (OPT=%04x CLK=%04x)\n",
+			mrq->cmd->opcode, data->blocks, data->blksz,
+			ktime_to_us(ktime_sub(t_cmd, t0)),
+			ktime_to_us(ktime_sub(t_data, t_cmd)),
+			sdhi_read(host, SDHI_OPTION),
+			sdhi_read(host, SDHI_CLK_CTL));
+	}
+
+	mutex_unlock(&host->io_lock);
 	mmc_request_done(mmc, mrq);
 }
 
@@ -802,6 +923,8 @@ static int dp6_sdhi_probe(struct platform_device *pdev)
 	host->mmc = mmc;
 	host->base = (void __iomem *)DP6_SDHI_BASE;
 	host->clkdiv = clkdiv & CLK_CTL_DIV_MASK;
+	mutex_init(&host->io_lock);
+	clkdiv_host = host;
 	host->bounce = kmalloc(DP6_SDHI_BOUNCE_SIZE, GFP_KERNEL);
 	if (!host->bounce) {
 		ret = -ENOMEM;
@@ -820,9 +943,11 @@ static int dp6_sdhi_probe(struct platform_device *pdev)
 	mmc->caps2 = MMC_CAP2_NO_SDIO;
 	mmc->max_segs = 128;
 	mmc->max_seg_size = 64 * 1024;
-	mmc->max_req_size = 64 * 1024;
+	/* Fewer commands per megabyte: every request costs a CMD18 and an
+	 * auto CMD12 (several ms here), so allow 128 KB in one go. */
+	mmc->max_req_size = 128 * 1024;
 	mmc->max_blk_size = DP6_SDHI_BOUNCE_SIZE;
-	mmc->max_blk_count = 128;
+	mmc->max_blk_count = 256;
 
 	dp6_sdhi_hw_init(host);
 	/* The core polls get_cd() before it powers the bus up, so the clock

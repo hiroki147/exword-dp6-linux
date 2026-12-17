@@ -47,8 +47,9 @@ do_toolchain() {
     make -C "$LX/buildroot-$BRVER" O="$BR_OUT" "$DEFCONFIG"
     # rootfs のオーバーレイ(inittab など)は作業コピーの絶対パスが要るので、ここで足す
     # (再実行しても重複しないよう、この 2 行は毎回消してから書く)
-    sed -i '/^BR2_ROOTFS_OVERLAY=/d; /^BR2_ROOTFS_POST_BUILD_SCRIPT=/d' "$BR_OUT/.config"
+    sed -i '/^BR2_ROOTFS_OVERLAY=/d; /^BR2_ROOTFS_POST_BUILD_SCRIPT=/d; /^BR2_GLOBAL_PATCH_DIR=/d' "$BR_OUT/.config"
     echo "BR2_ROOTFS_OVERLAY=\"$OVERLAY\"" >> "$BR_OUT/.config"
+    echo "BR2_GLOBAL_PATCH_DIR=\"$HERE/buildroot-patches\"" >> "$BR_OUT/.config"
     if [ "$BOARD" = dp6 ]; then
         echo "BR2_ROOTFS_POST_BUILD_SCRIPT=\"$HERE/rootfs-dp6-post-build.sh\"" >> "$BR_OUT/.config"
     else
@@ -58,6 +59,13 @@ do_toolchain() {
     make -C "$BR_OUT" -j"$JOBS"
     mkdir -p "$OUT"
     cp "$BR_OUT/images/rootfs.ext2" "$OUT/rootfs.ext2"
+    if [ "$BOARD" = dp6 ]; then
+        # The card writes at ~11 KB/s.  An ext4 journal would be replayed on
+        # the next boot after an unclean power-off, keeping the card busy
+        # while X is starting, so the DP6 rootfs is journal-less (ext2 style).
+        e2fsck -fy "$OUT/rootfs.ext2" >/dev/null 2>&1 || true
+        tune2fs -O ^has_journal "$OUT/rootfs.ext2" >/dev/null 2>&1 || true
+    fi
 }
 
 # カーネルに埋め込む小さな initramfs を作る。rootfs 本体は SD に置くので、
@@ -141,8 +149,8 @@ do_kimg() {
     entry=$($nm "$OUT/kbuild/vmlinux" | awk '$3=="_stext"{print "0x"$1}')
     text_phys=$(printf '0x%08x' $(( text & 0x1fffffff )))
     # CPU はファームウェアの 1/3 ではなく 1/2 で起動する（実機で 37.88 BogoMIPS を確認）。
-    # 元に戻すときは KCMDLINE="console=tty0 rdinit=/init dp6_iclk=3" を渡す。
-    python3 "$TOP/tools/mkkimg.py" "$OUT/vmlinux.bin" "$text_phys" "$entry" "$text_phys" "${KCMDLINE:-console=tty0 rdinit=/init dp6_iclk=2}" "$OUT/$KIMG"
+    # 起動ログを出したいときは KCMDLINE="console=tty0 rdinit=/init dp6_iclk=2" を渡す。
+    python3 "$TOP/tools/mkkimg.py" "$OUT/vmlinux.bin" "$text_phys" "$entry" "$text_phys" "${KCMDLINE:-console=tty0 rdinit=/init dp6_iclk=2 quiet}" "$OUT/$KIMG"
 }
 
 case $what in

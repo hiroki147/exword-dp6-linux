@@ -31,13 +31,24 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 
    （`KBOOT/` をそのまま使う。中身は `dp6ldr.d01` とメタデータ。）
 
-2. SD カードの**ルート**に次の 2 つを置く。
+2. SD カードに次の 2 つを置く。方法は 2 通り。
 
    - `dp6kern.bin` … カーネル（小さい initramfs 入り、約 4.7MB）
    - `rootfs.ext2` … SD rootfs イメージ（Buildroot が生成する 128MB の ext4）
 
-   ローダは `\\crd0\dp6kern.bin` を読む。`rootfs.ext2` は Linux 側の
-   initramfs が loop マウントする。
+   **一番簡単な方法（リポジトリ不要）**: カードの FAT32 ルートに
+   `dp6kern.bin` と `rootfs.ext2` を置くだけ。p2 が無いカード向けで、
+   FAT 上のイメージを loop マウントするため少し遅い。
+
+   **速くする方法（推奨）**: `rootfs.ext2` を ext4 の p2 に書く。
+   p2 があるとそちらが優先されるので、FAT に `rootfs.ext2` を残しても
+   古い p2 が起動する点に注意。リポジトリを clone した PC なら
+   `tools/dp6sd.sh layout/rootfs` が使える。clone していない場合は
+   手動で p2 を作って `dd` する（下の「ストレージ」を参照）。
+
+   どちらの方法でも `dp6kern.bin` は FAT ルートに必要。ローダは
+   `\\crd0\dp6kern.bin` を読む。`rootfs.ext2` は Linux 側の initramfs が
+   loop マウントする。
 
 3. 本体のメニューから「DP6 Linux Loader」を起動する。
    - ヘッダとチェックサムを確認して、見つけた内容を画面に出す。
@@ -156,7 +167,18 @@ rm -rf /root/logs  # 不要になったら消す
 
 ### カードを作る・更新する
 
+まず、使う方法を選ぶ。
+
+- **リポジトリを clone していない / リリースのファイルだけ使う**
+  - FAT ルートに `dp6kern.bin` と `rootfs.ext2` を置く（p2 が無いカード）
+  - または `sudo dd if=rootfs.ext2 of=/dev/sdX2 bs=4M` で p2 に書く
+  - この場合は下の `tools/dp6sd.sh` は不要
+- **リポジトリを clone してビルドしている**
+  - `tools/dp6sd.sh` が使える（下記）
+  - `scripts` / `kernel` / `rmlogs` は `build/linux/out...` の生成物を使う
+
 ```sh
+# ここから下は「clone してビルドした PC」向け
 # カードを丸ごと作り直す（p1=FAT32 2GiB, p2=ext4。中身は消える）
 sudo tools/dp6sd.sh layout /dev/sdX
 
@@ -181,6 +203,19 @@ sudo tools/dp6sd.sh rmlogs /dev/sdX
 `/etc/pointercal` と `/root/logs` も消える。校正済みのタッチを残したまま
 カーネル・スクリプト・タッチドライバだけ更新するなら `scripts`、`kernel`、
 `rmlogs` を使う。rootfs を入れ替えたあとは `dp6cal` で再校正する。
+
+`scripts` / `kernel` / `rmlogs` は clone したリポジトリと、ビルド済みの
+`build/linux/out...` が必要。clone していない人向けには、リリースに
+`dp6-scripts-v0.4.0.tar.gz`（スクリプト + tslib ドライバ + xorg.conf）を
+添付している。p2 をマウントして展開すれば、`/etc/pointercal` を残したまま
+更新できる。
+
+```sh
+sudo mount /dev/sdX2 /mnt
+sudo tar -C /mnt -xzf dp6-scripts-v0.4.0.tar.gz
+sudo rm -rf /mnt/root/logs          # 不要なログも消す
+sudo umount /mnt
+```
 
 デバイスは `/dev/sdX2` のようにパーティションで指定してもよい。ルートや
 スワップに使われているディスクは拒否する。`layout` と `rootfs` は確認

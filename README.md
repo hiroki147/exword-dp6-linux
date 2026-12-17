@@ -48,35 +48,113 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
    SD が見つからないときは initramfs のレスキューシェルに落ちる。
    `cat /proc/partitions` と `dmesg | tail -n 40` で SDHI の状態を確認できる。
 
-## rootfs.ext2
+## ストレージ（SD カードと rootfs）
 
-`rootfs.ext2` は Buildroot が作る 128MB の ext4 イメージで、次のものが入る。
+DP6 のストレージは SD カードだけ。カーネルは 16MB の RAM に rootfs を展開せず、
+SD 上の rootfs を直接マウントする。ファームウェアや本体の内蔵ストレージは書き換えない。
+
+### カード構成
+
+推奨は **p1 = FAT32 / p2 = ext4** の 2 パーティション構成。
+
+| 場所 | 形式 | サイズ | 内容 |
+|---|---|---:|---|
+| p1 | FAT32 (`DP6BOOT`) | 2GiB | `dp6kern.bin`、予備の `rootfs.ext2` |
+| p2 | ext4 (`DP6ROOT`) | 残り全部 | 実際に起動する rootfs |
+
+```text
+SD カード
+├─ p1 FAT32 2GiB
+│   ├─ dp6kern.bin      ... ローダが読むカーネル
+│   └─ rootfs.ext2      ... FAT+loop 用の予備イメージ
+└─ p2 ext4 128MB+
+    └─ /bin /etc /usr ... 起動する rootfs
+```
+
+`tools/dp6sd.sh layout` はこの構成を一括で作る。p1 の FAT はローダが
+`\\crd0\dp6kern.bin` を読むために必要。p2 を ext4 にして直接マウントするのが
+最も速く、FAT 上の `rootfs.ext2` を loop マウントする構成より起動と X が軽い。
+
+### rootfs.ext2 の中身
+
+`rootfs.ext2` は Buildroot が作る **128MB の ext4 イメージ**。容量を減らして
+パッケージを削ることはしていない。
 
 - BusyBox、musl libc
 - Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
-- `/usr/bin/dp6gui`（X 無し GUI）と、`/usr/bin/dp6x`（X 起動スクリプト）
-- `/usr/bin/dp6bootlog`（起動情報と SD 速度の記録）、`/usr/bin/dp6savelogs`（ログ退避）、`/usr/bin/dp6clk`（SD クロック試験）
+- `/usr/bin/dp6gui`（X 無し GUI）、`/usr/bin/dp6x`（X 起動スクリプト）
+- `/usr/bin/dp6bootlog`（起動情報と SD 速度の記録）
+- `/usr/bin/dp6savelogs`（ログを SD へ退避）、`/usr/bin/dp6clk`（SD クロック試験）
 - `/usr/bin/dp6cal`、`/usr/bin/dp6touch`（タッチ校正・確認用の SH バイナリ）
 - `/root/*.raw`（オーディオ確認用の合成 PCM。著作権物は含まない）
 - `/etc/X11/xorg.conf`、`/etc/ts.conf`、`/etc/inittab`
 
-**置き方は2通り。** initramfs は次の順に探す。
+### 起動時の rootfs 探索順
 
-1. ext4/ext2 の専用パーティション（`p2` を優先し、`p1`/`p3`/`p4` も試す）。
-   `p1=FAT / p2=ext4` でも、カード全体を ext4 1 パーティションにしてもよい。
+initramfs は次の順に探し、最初に見つかったものを使う。
+
+1. **ext4/ext2 の専用パーティション**（`p2` → `p1` → `p3` → `p4` の順）
 2. FAT パーティションのルートにある `rootfs.ext2` を loop マウント
 3. 同じ場所の `rootfs.sqfs` を squashfs で loop マウント
 
-**専用パーティション（p2）の方が速い。** FAT 上の `rootfs.ext2` は
-`ext4 → loop → FAT → SD` の二重構造になり、X の起動中に書き込みで
-待たされることがある。カードのレイアウトを変えたくない場合は今まで通り
-`rootfs.ext2` を FAT のルートに置けばよい（両方とも自動で認識する）。
+専用パーティションに置く場合は `ext4 → SD` の 1 段で読める。FAT 上のイメージは
+`ext4 → loop → FAT → SD` の二重構造になり、小さな読み込みが増えて遅くなる。
+どちらの構成でも自動で認識するので、カードのレイアウトを変えたくない場合は
+FAT のルートに `rootfs.ext2` を置けばよい。
 
-どちらの構成でも、起動時に `/tmp`・`/run`・`/dev/shm` を tmpfs にマウントする。
-X のログやソケットが SD への書き込みで詰まらないようにするため。rootfs の
-ext4 ジャーナルは無効にしてある（`tools/dp6sd.sh nojournal`、イメージ生成時も
-自動で外す）。ジャーナルのリプレイが起動直後のカードを busy にして X を待たせる
-のを避けるため。
+### マウントとジャーナル
+
+rootfs は `rw,noatime,commit=600,barrier=0,data=writeback` でマウントする。
+ジャーナル付き ext4 では、電源を切ったあとのリプレイが起動直後のカードを
+busy にし、X の読み込みが数十秒待たされることがあった。そのため DP6 の
+rootfs は **ジャーナル無効（ext2 相当）** にしてある。
+
+- `tools/dp6sd.sh nojournal /dev/sdX` … 既存の p2 のジャーナルを外す
+- `linux/build.sh toolchain` … 新しい `rootfs.ext2` を作るとき自動で外す
+- ジャーナル無しの ext4 は `commit=` などを拒否するため、initramfs は
+  `rw,noatime` へフォールバックする
+
+クラッシュ時の復旧性より、読み出し中心の rootfs を速く動かすための割り切り。
+重要なファイルを rootfs に置く場合は注意する。
+
+起動中のマウントは次のようになる。
+
+```text
+/            SD の p2 ext4（または loop の rootfs.ext2 / rootfs.sqfs）
+/tmp         tmpfs 8MB   ... X のログ、ソケット、HOME
+/run         tmpfs 2MB
+/dev         devtmpfs
+/dev/shm     tmpfs 4MB   ... Xorg の共有メモリ
+```
+
+### SD への書き込みとログ
+
+このカードは書き込みが非常に遅く（実測で約 11KB/s）、一度書くと数十秒
+busy になって読み出しが詰まる。X の起動中に SD へ書くと X 自身が待たされるため、
+**起動中と X の動作中は SD にログを書かない**。
+
+| ログ | 場所 | 内容 |
+|---|---|---|
+| 起動情報 | `/tmp/logs/boot.log` | cmdline、マウント、パーティション、dmesg |
+| SD 速度 | `/tmp/logs/io.log` | 読み出し、ブロックサイズ、トレース、クロック |
+| X の診断 | `/tmp/logs/dp6x.log`、`/tmp/logs/xfail.log` | X 起動待ち、失敗時の `/proc/<pid>/stack` |
+| 起動 150 秒後 | `/tmp/logs/xdiag.txt` | ps、free、マウント、dmesg |
+| X 本体 | `/tmp/Xorg.log`、`/tmp/xout.txt`、`/tmp/twm.txt`、`/tmp/xterm.txt` | Xorg / twm / xterm |
+
+`/tmp` は tmpfs なので再起動すると消える。SD に残したいときだけ手動で退避する。
+
+```sh
+dp6savelogs        # /tmp/logs と X のログを /root/logs へコピー
+cat /root/logs/boot.log
+cat /root/logs/Xorg.log
+rm -rf /root/logs  # 不要になったら消す
+```
+
+`dp6bootlog` は SD の読み取りテストのため一時的に `dp6_sdhi.trace` を有効にするが、
+テスト直後に必ず 0 に戻す。起動ログは既定で画面に出さず（カーネル引数 `quiet`）、
+`init` の進捗もカーネルリングバッファにだけ残す。
+
+### カードを作る・更新する
 
 ```sh
 # カードを丸ごと作り直す（p1=FAT32 2GiB, p2=ext4。中身は消える）
@@ -98,6 +176,11 @@ sudo tools/dp6sd.sh nojournal /dev/sdX
 # p2 の /root/logs（dp6savelogs で退避したログ）を削除
 sudo tools/dp6sd.sh rmlogs /dev/sdX
 ```
+
+**更新方法の違いに注意。** `rootfs` は p2 をイメージで丸ごと置き換えるので、
+`/etc/pointercal` と `/root/logs` も消える。校正済みのタッチを残したまま
+カーネル・スクリプト・タッチドライバだけ更新するなら `scripts`、`kernel`、
+`rmlogs` を使う。rootfs を入れ替えたあとは `dp6cal` で再校正する。
 
 デバイスは `/dev/sdX2` のようにパーティションで指定してもよい。ルートや
 スワップに使われているディスクは拒否する。`layout` と `rootfs` は確認

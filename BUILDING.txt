@@ -8,8 +8,11 @@ DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
   linux/build.sh toolchain runs Buildroot (big endian sh4aeb + musl) and builds
   the rootfs with linux/rootfs-overlay-dp6 (inittab, profile, Xorg, tslib) and
   linux/rootfs-dp6-post-build.sh (cross-compiles apps/gui/dp6gui into the
-  rootfs). linux/build.sh kernel then creates the small initramfs from
-  linux/initramfs-dp6/init + BusyBox + libc and embeds it in the kernel.
+  rootfs). linux/build.sh sets BR2_GLOBAL_PATCH_DIR to linux/buildroot-patches;
+  the xf86-input-tslib patch there keeps the X server from scaling the
+  already-calibrated tslib coordinates a second time. linux/build.sh kernel
+  then creates the small initramfs from linux/initramfs-dp6/init + BusyBox +
+  libc and embeds it in the kernel.
 
   1. prerequisites (Ubuntu/Mint):
        sudo apt install build-essential curl cpio unzip rsync bc
@@ -34,7 +37,8 @@ DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
      kimg reuses the existing $LX/out/rootfs.ext2.
      O (build dir), LX (fetched sources and toolchain) and KCMDLINE can be
      overridden from the environment. The default command line is
-     "console=tty0 rdinit=/init".
+     "console=tty0 rdinit=/init dp6_iclk=2 quiet" (quiet keeps the boot log
+     off the LCD; drop it to see the kernel messages).
      Versions, URLs and sha256 of Linux and Buildroot are in
      third_party/deps.lock.
 

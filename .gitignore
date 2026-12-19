@@ -16,6 +16,14 @@ loader/app/src/payload_bin.h
 build.log
 apps/gui/dp6gui
 apps/gui/dp6gui-host
+apps/play/dp6play
+apps/play/dp6play-host
+apps/sleep/dp6sleep
+apps/sleep/dp6sleep-host
+
+# copyrighted media (kept local, never published)
+*.mp4
+*.dp6v
 
 # third-party source snapshots and stale working copies (kept in work/)
 *.zip

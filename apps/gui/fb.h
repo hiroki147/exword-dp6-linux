@@ -19,10 +19,13 @@ struct fb {
 	int stride;		/* pixels, not bytes */
 	size_t bytes;
 	int host;
+	int direct;		/* pix points at the mmap'd screen, no shadow copy */
 };
 
 int fb_open(struct fb *fb);
 void fb_close(struct fb *fb);
+/* Draw straight into the mapped frame buffer (no shadow buffer or memcpy). */
+void fb_enable_direct(struct fb *fb);
 void fb_present(struct fb *fb);
 
 static inline void fb_pixel(struct fb *fb, int x, int y, uint16_t c)

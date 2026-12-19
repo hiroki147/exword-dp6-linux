@@ -29,6 +29,9 @@
 #define DP6_PANEL_PHYS		0x14000000UL
 #define DP6_PANEL_PORT		((void __iomem *)0xa405013cUL)
 #define DP6_PANEL_PORT_RS	BIT(4)	/* 0: command, 1: data */
+/* Sub display: external bus area 6, RS on the same port (ROM 0x76718/0x76742) */
+#define DP6_SUB_DATA		((void __iomem *)0xb8000000UL)
+#define DP6_SUB_PORT_RS		BIT(2)	/* 0: index, 1: data */
 #define DP6_PANEL_PAGE_FIRST	40
 /* DMA channel used to copy the frame buffer to the panel (SDK lcdc_copy_vram) */
 #define DP6_DMA_SAR		((void __iomem *)0xfe008050UL)
@@ -67,6 +70,9 @@ static inline void __iomem *dp6_tmr_reg(unsigned int ch, unsigned int off)
 void dp6_lcd_refresh(void);
 void dp6_lcd_refresh_rows(unsigned int y0, unsigned int y1);
 bool dp6_lcd_refresh_async(unsigned int y0, unsigned int y1);
+void dp6_lcd_sub_display(bool on);
+void dp6_lcd_panel_sleep(void);
+void dp6_lcd_panel_wake(void);
 void dp6_early_console_init(void);
 void dp6_timer_init(void);
 /* dp6_touch.c: IIC0 を共有する他デバイス向けの1バイトレジスタ書き込み */

@@ -7,8 +7,9 @@ DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
 
   linux/build.sh toolchain runs Buildroot (big endian sh4aeb + musl) and builds
   the rootfs with linux/rootfs-overlay-dp6 (inittab, profile, Xorg, tslib) and
-  linux/rootfs-dp6-post-build.sh (cross-compiles apps/gui/dp6gui into the
-  rootfs). linux/build.sh sets BR2_GLOBAL_PATCH_DIR to linux/buildroot-patches;
+  linux/rootfs-dp6-post-build.sh (cross-compiles apps/gui/dp6gui and
+  apps/play/dp6play into the rootfs; dp6play links Buildroot's libjpeg).
+  linux/build.sh sets BR2_GLOBAL_PATCH_DIR to linux/buildroot-patches;
   the xf86-input-tslib patch there keeps the X server from scaling the
   already-calibrated tslib coordinates a second time. linux/build.sh kernel
   then creates the small initramfs from linux/initramfs-dp6/init + BusyBox +
@@ -24,7 +25,8 @@ DP6 Linux: how the pieces are built (all done on a PC with Ubuntu/Mint)
        bash linux/build.sh toolchain
      -> $LX/out-br/host/bin/sh4aeb-buildroot-linux-musl-*
         $LX/out-br/images/rootfs.ext2   (BusyBox, Xorg, twm, xterm, tslib,
-                                        linux/rootfs-overlay-dp6, dp6gui)
+                                        libjpeg, linux/rootfs-overlay-dp6,
+                                        dp6gui, dp6play)
         $LX/out/rootfs.ext2            (copy of the same image)
   3. kernel (tinyconfig + configs/dp6.fragment, initramfs = initramfs.cpio):
        bash linux/build.sh kernel

@@ -26,10 +26,12 @@
  * later. Only the early console, which has no retry, waits for completion.
  */
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/spinlock.h>
 #include <asm/barrier.h>
+#include <asm/cacheflush.h>
 #include "dp6.h"
 
 #define WAIT_MAX	2000000u
@@ -37,9 +39,14 @@
 #define PANEL_CMD_COLUMN_ADDR	0x2a
 #define PANEL_CMD_PAGE_ADDR	0x2b
 #define PANEL_CMD_MEMORY_WRITE	0x2c
+#define PANEL_CMD_SLEEP_IN	0x10
+#define PANEL_CMD_SLEEP_OUT	0x11
+#define PANEL_CMD_DISPLAY_OFF	0x28
+#define PANEL_CMD_DISPLAY_ON	0x29
 
 static DEFINE_RAW_SPINLOCK(dp6_lcd_lock);
 static bool dp6_lcd_busy;
+static bool dp6_lcd_asleep;	/* panel is in sleep: transfers are dropped */
 
 static void panel_cmd(u16 cmd)
 {
@@ -91,6 +98,8 @@ static int dp6_lcd_start_locked(unsigned int y0, unsigned int y1)
 	if (!dp6_lcd_done_locked())
 		return -EBUSY;
 
+	if (dp6_lcd_asleep)
+		return 0;	/* dp6_lcd_panel_wake() redraws the whole frame */
 	if (y0 >= DP6_LCD_H)
 		return 0;
 	if (y1 > DP6_LCD_H)
@@ -184,4 +193,103 @@ void dp6_lcd_refresh(void)
 void dp6_lcd_refresh_rows(unsigned int y0, unsigned int y1)
 {
 	dp6_lcd_refresh_wait(y0, y1);
+}
+
+/* Sub display: index (low byte only, like the firmware) then a 16-bit value. */
+static void sub_write_reg(u8 reg, u16 val)
+{
+	u8 v = __raw_readb(DP6_PANEL_PORT);
+
+	__raw_writeb(v & ~DP6_SUB_PORT_RS, DP6_PANEL_PORT);
+	mb();
+	__raw_writew(reg, DP6_SUB_DATA);
+	mb();
+	v = __raw_readb(DP6_PANEL_PORT);
+	__raw_writeb(v | DP6_SUB_PORT_RS, DP6_PANEL_PORT);
+	mb();
+	__raw_writew(val, DP6_SUB_DATA);
+	mb();
+}
+
+/**
+ * dp6_lcd_sub_display() - show or blank the sub display
+ *
+ * R07 bit 8 is the base image enable. The firmware's own off path (ROM 0x76a1c) writes 0x0008
+ * (or 0 in its other modes) and its on path (0x76c68) writes 0x0108. The panel's power
+ * registers are left alone, so the image memory survives and no re-initialisation is needed.
+ */
+void dp6_lcd_sub_display(bool on)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
+	sub_write_reg(0x07, on ? 0x0108 : 0x0008);
+	raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+}
+
+/* Send one command with the panel lock held. */
+static void dp6_lcd_cmd_locked_irq(u16 cmd)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
+	panel_cmd(cmd);
+	raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+}
+
+/**
+ * dp6_lcd_panel_sleep() - display off and put the panel into sleep mode
+ *
+ * Same first steps as the firmware (ROM 0x38ac0: 0x28, 5 ms, 0x10, 120 ms). The firmware then
+ * cuts the panel power and reset; that needs a full re-initialisation on wake and is not done
+ * here, so the panel keeps its registers and wakes with a plain sleep-out.
+ * Context: process (sleeps).
+ */
+void dp6_lcd_panel_sleep(void)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
+	if (dp6_lcd_asleep) {
+		raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+		return;
+	}
+	dp6_lcd_asleep = true;		/* no new transfers from now on */
+	if (dp6_lcd_busy)
+		dp6_lcd_wait_locked();	/* let a running transfer finish */
+	panel_cmd(PANEL_CMD_DISPLAY_OFF);
+	raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+	dp6_lcd_sub_display(false);
+	msleep(5);
+	dp6_lcd_cmd_locked_irq(PANEL_CMD_SLEEP_IN);
+	msleep(120);
+}
+
+/**
+ * dp6_lcd_panel_wake() - leave sleep mode, redraw the frame buffer, display on
+ *
+ * Firmware order (ROM 0x39304): 0x11, 120 ms, then 0x29. The frame is sent before 0x29 so the
+ * panel memory is current when the display comes back.
+ * Context: process (sleeps).
+ */
+void dp6_lcd_panel_wake(void)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
+	if (!dp6_lcd_asleep) {
+		raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+		return;
+	}
+	panel_cmd(PANEL_CMD_SLEEP_OUT);
+	raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+	msleep(120);
+
+	__flush_wback_region((void *)DP6_VRAM_P1, DP6_VRAM_BYTES);
+	raw_spin_lock_irqsave(&dp6_lcd_lock, flags);
+	dp6_lcd_asleep = false;
+	raw_spin_unlock_irqrestore(&dp6_lcd_lock, flags);
+	dp6_lcd_refresh();
+	dp6_lcd_cmd_locked_irq(PANEL_CMD_DISPLAY_ON);
+	dp6_lcd_sub_display(true);
 }

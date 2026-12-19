@@ -3,7 +3,7 @@
 #
 #   sudo tools/dp6sd.sh layout  /dev/sdX   # 全消去して p1(FAT32 2GiB) + p2(ext4) を作る
 #   sudo tools/dp6sd.sh rootfs  /dev/sdX   # p2 に rootfs を dd、p1 の kernel/予備イメージを更新
-#   sudo tools/dp6sd.sh scripts /dev/sdX   # p2 の dp6x / dp6bootlog / tslib ドライバなどだけ差し替える
+#   sudo tools/dp6sd.sh scripts /dev/sdX   # p2 の dp6x / dp6sleep / inittab / tslib などだけ差し替える
 #   sudo tools/dp6sd.sh kernel  /dev/sdX   # p1 の dp6kern.bin だけ差し替える
 #   sudo tools/dp6sd.sh nojournal /dev/sdX # p2 のジャーナルを無効化（ext2 相当）
 #   sudo tools/dp6sd.sh rmlogs  /dev/sdX   # p2 の /root/logs（退避したログ）を削除
@@ -168,15 +168,17 @@ do_rootfs() {
 do_scripts() {
 	[ -b "$P2" ] || die "$P2 がありません"
 	umount_disk "$P1" "$P2"
-	say "p2 の dp6x / dp6bootlog / dp6savelogs / dp6clk / xorg.conf / tslib ドライバを差し替え"
+	say "p2 の dp6x / dp6sleep / inittab / dp6bootlog / dp6savelogs / dp6clk / xorg.conf / tslib ドライバを差し替え"
 	mnt=$(mktemp -d)
 	mount "$P2" "$mnt"
 	cp "$OVERLAY/usr/bin/dp6x" "$mnt/usr/bin/dp6x"
+	cp "$TOP/apps/sleep/dp6sleep" "$mnt/usr/bin/dp6sleep"
+	cp "$OVERLAY/etc/inittab" "$mnt/etc/inittab"
 	cp "$OVERLAY/usr/bin/dp6bootlog" "$mnt/usr/bin/dp6bootlog"
 	cp "$OVERLAY/usr/bin/dp6savelogs" "$mnt/usr/bin/dp6savelogs"
 	cp "$OVERLAY/usr/bin/dp6clk" "$mnt/usr/bin/dp6clk"
-	chmod 0755 "$mnt/usr/bin/dp6x" "$mnt/usr/bin/dp6bootlog" \
-		"$mnt/usr/bin/dp6savelogs" "$mnt/usr/bin/dp6clk"
+	chmod 0755 "$mnt/usr/bin/dp6x" "$mnt/usr/bin/dp6sleep" \
+		"$mnt/usr/bin/dp6bootlog" "$mnt/usr/bin/dp6savelogs" "$mnt/usr/bin/dp6clk"
 	cp "$OVERLAY/etc/X11/xorg.conf" "$mnt/etc/X11/xorg.conf"
 	if [ -f "$TSLIB_DRV" ]; then
 		mkdir -p "$mnt/usr/lib/xorg/modules/input"
@@ -186,10 +188,10 @@ do_scripts() {
 		echo "警告: $TSLIB_DRV が無いためタッチドライバは更新しません" >&2
 	fi
 	sync
-	grep -n bootlog "$mnt/etc/inittab" || true
-	ls -l "$mnt/usr/bin/dp6x" "$mnt/usr/bin/dp6bootlog" \
-		"$mnt/usr/bin/dp6savelogs" "$mnt/usr/bin/dp6clk" \
-		"$mnt/etc/X11/xorg.conf" \
+	grep -nE 'bootlog|dp6sleep' "$mnt/etc/inittab" || true
+	ls -l "$mnt/usr/bin/dp6x" "$mnt/usr/bin/dp6sleep" \
+		"$mnt/usr/bin/dp6bootlog" "$mnt/usr/bin/dp6savelogs" "$mnt/usr/bin/dp6clk" \
+		"$mnt/etc/inittab" "$mnt/etc/X11/xorg.conf" \
 		"$mnt/usr/lib/xorg/modules/input/tslib_drv.so" 2>&1
 	umount "$mnt"
 	rmdir "$mnt"

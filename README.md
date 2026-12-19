@@ -5,8 +5,9 @@ CASIO EX-word（DP6 / XD-D4800）で Linux を動かすためのカーネル、r
 - カーネル: Linux 6.18.65（ビッグエンディアン SH-4A、`mach-dp6`）
 - カーネル内蔵の小さな initramfs（BusyBox + SD をマウントする init）だけを RAM に置く
 - rootfs: SD カード上の ext4（`rootfs.ext2`、128MB）。RAM には展開しない
-- 起動すると画面にコンソールが出て、BusyBox ash の `dp6#` プロンプトになる
+- 起動すると画面にコンソールが出て、BusyBox ash の `dp6#` プロンプトになる（nano 入り）
 - Xorg + twm + xterm（`dp6x` で起動）と、X を使わないフレームバッファ GUI `dp6gui` の両方が入る
+- `dp6play` で MJPEG + 8kHz PCM の動画（`DP6VID1`）を音付きで再生できる
 - タッチは I2C 接続のパネルを evdev に流し、X では tslib、`dp6gui` では直接読む
 - 音声は内蔵コーデック（AK464x 系）を I2C で初期化し、`/dev/dp6audio` へ 8kHz・ステレオの生 PCM を書いて鳴らす
 
@@ -91,9 +92,10 @@ SD カード
 `rootfs.ext2` は Buildroot が作る **128MB の ext4 イメージ**。容量を減らして
 パッケージを削ることはしていない。
 
-- BusyBox、musl libc
+- BusyBox、musl libc、nano（ncurses 使用）
 - Xorg、twm、xterm、X の fbdev / evdev / tslib ドライバ
 - `/usr/bin/dp6gui`（X 無し GUI）、`/usr/bin/dp6x`（X 起動スクリプト）
+- `/usr/bin/dp6play`（MJPEG + PCM 動画プレイヤー、libjpeg に動的リンク）
 - `/usr/bin/dp6bootlog`（起動情報と SD 速度の記録）
 - `/usr/bin/dp6savelogs`（ログを SD へ退避）、`/usr/bin/dp6clk`（SD クロック試験）
 - `/usr/bin/dp6cal`、`/usr/bin/dp6touch`（タッチ校正・確認用の SH バイナリ）
@@ -206,13 +208,13 @@ sudo tools/dp6sd.sh rmlogs /dev/sdX
 
 `scripts` / `kernel` / `rmlogs` は clone したリポジトリと、ビルド済みの
 `build/linux/out...` が必要。clone していない人向けには、リリースに
-`dp6-scripts-v0.4.0.tar.gz`（スクリプト + tslib ドライバ + xorg.conf）を
+`dp6-scripts-v0.5.0.tar.gz`（スクリプト + tslib ドライバ + xorg.conf）を
 添付している。p2 をマウントして展開すれば、`/etc/pointercal` を残したまま
 更新できる。
 
 ```sh
 sudo mount /dev/sdX2 /mnt
-sudo tar -C /mnt -xzf dp6-scripts-v0.4.0.tar.gz
+sudo tar -C /mnt -xzf dp6-scripts-v0.5.0.tar.gz
 sudo rm -rf /mnt/root/logs          # 不要なログも消す
 sudo umount /mnt
 ```
@@ -501,6 +503,39 @@ dp6gui
 - TAB/F6 でフォーカス、矢印で移動、ENTER でタップ、ESC/電源キーで終了
 - ソースとホスト側の描画テストは [apps/gui/](apps/gui/)
 
+## 動画（dp6play）
+
+`/usr/bin/dp6play` はフレームバッファに直接描く MJPEG プレイヤーで、
+`/dev/dp6audio` へ 8kHz・ステレオの PCM を流して音付きで再生します。
+DP6 には H.264 デコーダも FPU も無いので MP4 を直接は再生できません。
+PC で `tools/mkdp6v.py`（ffmpeg / ffprobe が必要）を使って **DP6VID1** 形式に
+変換してから SD カードに入れます。
+
+```sh
+# PC で変換（264x160 で保存し、DP6 側で 2 倍に拡大。音声は 8kHz ステレオ）
+python3 tools/mkdp6v.py movie.mp4 -o movie.dp6v
+python3 tools/mkdp6v.py movie.mp4 -o clip.dp6v --start 00:01:00 --duration 30
+# 軽くしたいとき: 小さいサイズ / 低fps / 高めの -q:v
+python3 tools/mkdp6v.py movie.mp4 -o movie.dp6v --size 352x208 --fps 6 --quality 9
+
+# DP6 で再生
+dp6play movie.dp6v
+dp6play -i movie.dp6v      # 情報だけ表示
+dp6play -m movie.dp6v      # 無音で再生
+dp6play --stats movie.dp6v # 終了時に読み込み・デコード・表示時間を表示
+```
+
+- 264x160 の JPEG を 528x320 へ 2 倍拡大して描く。以前の 528x320 ファイルも
+  自動で 1/2 デコード（`-s 2` 相当）するので同じ速さで再生できる
+- libjpeg は `JDCT_IFAST`・間引きなしの色差補間・デコーダ使い回し・
+  フレームバッファへの直描きで負荷を下げている
+- 操作: `Space` / `P` / `Enter` または画面タップで一時停止・再開、
+  `q` / `ESC` / 電源キーで終了
+- 音声デバイスが無いときは無音で映像だけ再生する
+- 音声と映像は PCM を時計にして同期し、デコードが 1 フレーム以上遅れたら
+  映像フレームを落として音声に合わせる
+- 形式・オプションの詳細は [apps/play/](apps/play/)
+
 ## メモリ使用量
 
 以前の構成は rootfs（約 27MB）を initramfs としてカーネルに埋め込んでいたため、
@@ -542,8 +577,10 @@ bash linux/build.sh all
 
 `all` は Buildroot で sh4aeb + musl のツールチェーンと rootfs を作り、
 `linux/buildroot-patches/` のパッケージパッチ（xf86-input-tslib の valuator
-範囲修正）を当て、`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui`
-とオーディオ確認用の合成 PCM（`tools/gen-test-pcm.py`）を rootfs に入れる。
+範囲修正）を当て、`linux/rootfs-dp6-post-build.sh` が `apps/gui` の `dp6gui`、
+`apps/play` の `dp6play`、オーディオ確認用の合成 PCM（`tools/gen-test-pcm.py`）を
+rootfs に入れる。`dp6play` は Buildroot の `libjpeg`（`BR2_PACKAGE_JPEG=y`）に
+動的リンクする。
 その後、カーネルに BusyBox と init だけの initramfs を埋め込む。
 
 `dp6kern.bin` を SD の FAT ルートに、`rootfs.ext2` を同じ FAT ルート

@@ -1,0 +1,27 @@
+--- a/drivers/usb/gadget/udc/r8a66597-udc.h
++++ b/drivers/usb/gadget/udc/r8a66597-udc.h
+@@ -203,6 +203,10 @@
+ 	int adj = 0;
+ 	int i;
+ 
++	/* a previous odd-sized write may have left the port 8 bits wide */
++	if (r8a66597->pdata->on_chip && r8a66597->pdata->endian)
++		r8a66597_mdfy(r8a66597, MBW_32, MBW_32 | MBW_16, ep->fifosel);
++
+ 	if (r8a66597->pdata->on_chip) {
+ 		/* 32-bit access only if buf is 32-bit aligned */
+ 		if (len >= 4 && !((unsigned long)buf & 0x03)) {
+@@ -227,6 +231,13 @@
+ 			adj = 0x01; /* 16-bit wide */
+ 	}
+ 
++	/*
++	 * SH7724 in big-endian mode drops all but the first trailing byte
++	 * when they are written with the port still 32 bits wide.
++	 */
++	if (len && r8a66597->pdata->on_chip && r8a66597->pdata->endian)
++		r8a66597_mdfy(r8a66597, MBW_8, MBW_32 | MBW_16, ep->fifosel);
++
+ 	if (r8a66597->pdata->wr0_shorted_to_wr1)
+ 		r8a66597_bclr(r8a66597, MBW_16, ep->fifosel);
+ 	for (i = 0; i < len; i++)

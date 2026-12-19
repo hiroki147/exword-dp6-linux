@@ -4,6 +4,7 @@
 ::sysinit:/bin/mount -t sysfs sysfs /sys
 ::sysinit:/bin/echo "DP6 Linux (BusyBox init)"
 ::sysinit:/usr/bin/dp6bootlog
+::respawn:/usr/bin/dp6sleep
 tty0::respawn:-/bin/sh
 ::shutdown:/bin/umount -a -r
 #::once:/usr/bin/dp6diag

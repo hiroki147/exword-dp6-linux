@@ -75,6 +75,15 @@ fail:
 #endif
 }
 
+void fb_enable_direct(struct fb *fb)
+{
+	if (!fb->screen || fb->pix == fb->screen)
+		return;
+	free(fb->pix);
+	fb->pix = fb->screen;
+	fb->direct = 1;
+}
+
 void fb_close(struct fb *fb)
 {
 #ifndef HOST_TEST
@@ -82,7 +91,8 @@ void fb_close(struct fb *fb)
 		ioctl(fb->ttyfd, KDSETMODE, KD_TEXT);
 		close(fb->ttyfd);
 	}
-	free(fb->pix);
+	if (!fb->direct)
+		free(fb->pix);
 	if (fb->screen)
 		munmap(fb->screen, fb->bytes);
 	if (fb->fd >= 0)
@@ -101,7 +111,8 @@ void fb_present(struct fb *fb)
 	 * dp6fb driver notices the pages and triggers its DMA refresh. */
 #ifndef HOST_TEST
 	if (fb->pix && fb->screen) {
-		memcpy(fb->screen, fb->pix, fb->bytes);
+		if (!fb->direct)
+			memcpy(fb->screen, fb->pix, fb->bytes);
 		msync(fb->screen, fb->bytes, MS_ASYNC);
 	}
 #endif

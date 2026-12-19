@@ -10,8 +10,9 @@
 | `dp6kern.bin` | BusyBox 1.38.0（initramfs） | GPL-2.0-only | Buildroot が取得（<https://busybox.net>） |
 | `dp6kern.bin` | musl（静的リンク） | MIT | <https://musl.libc.org> |
 | `rootfs.ext2` | BusyBox 1.38.0、musl | GPL-2.0-only / MIT | Buildroot が取得（<https://busybox.net>、<https://musl.libc.org>） |
-| `rootfs.ext2` | Xorg、twm、xterm、tslib、eudev、util-linux | MIT / X11 / GPL-2.0-only / LGPL-2.1-or-later など | Buildroot が取得（各上流） |
-| `rootfs.ext2` | `dp6gui`（`apps/gui`）と `linux/rootfs-overlay-dp6` | GPL-2.0-only | 本リポジトリ |
+| `rootfs.ext2` | Xorg、twm、xterm、tslib、eudev、util-linux、libjpeg、ncurses | MIT / X11 / GPL-2.0-only / LGPL-2.1-or-later など | Buildroot が取得（各上流） |
+| `rootfs.ext2` | nano 9.0 | GPL-3.0-or-later | Buildroot が取得（<https://www.nano-editor.org>） |
+| `rootfs.ext2` | `dp6gui`（`apps/gui`）、`dp6play`（`apps/play`）、`dp6sleep`（`apps/sleep`）と `linux/rootfs-overlay-dp6` | GPL-2.0-only | 本リポジトリ |
 | ローダ `*.d01` | 本リポジトリの `loader/` | GPL-2.0-only | 本リポジトリ |
 | ローダ `*.d01` | libc サブセット（Gnuboy EX 由来） | GPL-2.0-only | <https://github.com/brijohn/gnuboy-ex> |
 | ローダ `*.d01` | `libdataplus`（静的リンク） | **上流に明示的なライセンス表記なし** | <https://github.com/brijohn/libdataplus> |
